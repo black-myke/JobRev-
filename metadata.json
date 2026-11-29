@@ -1,0 +1,6 @@
+{
+  "name": "JobRev",
+  "description": "A simple, editorial job application tracker styled like a paper-and-ink journal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
