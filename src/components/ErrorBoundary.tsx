@@ -6,7 +6,6 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   hasError: boolean;
-  message: string | null;
 }
 
 export class ErrorBoundary extends Component<
@@ -15,13 +14,12 @@ export class ErrorBoundary extends Component<
 > {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, message: null };
+    this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error.message || 'Something unexpected happened.',
     };
   }
 
@@ -41,15 +39,10 @@ export class ErrorBoundary extends Component<
               We ran into a problem loading this page. Try refreshing to pick up
               where you left off.
             </p>
-            {this.state.message && (
-              <p className="mt-3 text-xs text-muted border-t border-rule pt-3 break-words">
-                {this.state.message}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="mt-5 inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 bg-terracotta hover:bg-terracotta-dark text-paper-light text-sm font-medium rounded-[3px] transition-colors cursor-pointer"
+              className="mt-5 inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 bg-terracotta hover:bg-terracotta/90 text-paper-light text-sm font-medium rounded-[3px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
             >
               Reload
             </button>

@@ -10,10 +10,15 @@
   --color-muted: #6B6055;
   --color-rule: #D9CDB6;
   --color-terracotta: #C2552D;
-  --color-terracotta-dark: #A94722;
+  --color-not-gotten: #9A8F82;
 }
 
 @layer base {
+  html {
+    color-scheme: light;
+    accent-color: #C2552D;
+  }
+
   html,
   body {
     background-color: #F4ECDD;
@@ -21,6 +26,10 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  a {
+    color: inherit;
   }
 
   h1,

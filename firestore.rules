@@ -13,12 +13,40 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    // Google accounts must have verified emails; newly created email/password
+    // accounts are permitted to record consent and manage their own journal.
+    function isEligibleWriter() {
+      return isSignedIn()
+        && (
+          request.auth.token.email_verified == true
+          || request.auth.token.firebase.sign_in_provider == 'password'
+        );
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateString(val) {
+      return val is string
+        && val.size() <= 10
+        && (val == '' || val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+
+    function isAllowedStatus(status) {
+      return status is string
+        && status.size() >= 1
+        && status.size() <= 30
+        && status in [
+          'Not applied',
+          'Pending',
+          'Online test',
+          'Interview',
+          'Waiting for offer',
+          'Offer received',
+          'Not gotten',
+          'No response'
+        ];
     }
 
     function incoming() {
@@ -30,53 +58,150 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprints ---
-    function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
-        && data.uid is string
-        && isValidId(data.uid)
-        && data.uid == userId
-        && data.uid == request.auth.uid
-        && data.displayName is string
-        && data.displayName.size() >= 1
-        && data.displayName.size() <= 120
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'email',
+          'signInMethod',
+          'createdAt',
+          'consentAt',
+          'consentPolicyVersion',
+          'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'signInMethod',
+          'createdAt',
+          'consentAt',
+          'consentPolicyVersion',
+          'lastActiveAt'
+        ])
         && data.email is string
         && data.email.size() >= 3
         && data.email.size() <= 254
         && data.email == request.auth.token.email
+        && data.signInMethod is string
+        && data.signInMethod.size() >= 1
+        && data.signInMethod.size() <= 16
+        && data.signInMethod in ['google', 'email']
+        && data.consentPolicyVersion is string
+        && data.consentPolicyVersion.size() >= 1
+        && data.consentPolicyVersion.size() <= 16
+        && data.consentPolicyVersion == 'v1'
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.consentAt is timestamp
+        && data.lastActiveAt is timestamp;
+    }
+
+    function matchesAuthProvider(signInMethod) {
+      return (signInMethod == 'google' && request.auth.token.firebase.sign_in_provider == 'google.com')
+        || (signInMethod == 'email' && request.auth.token.firebase.sign_in_provider == 'password');
+    }
+
+    function isValidStatusHistoryEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['status', 'date'])
+        && entry.keys().hasOnly(['status', 'date'])
+        && isAllowedStatus(entry.status)
+        && entry.date is timestamp;
     }
 
     function isValidApplication(data, userId) {
-      return data.keys().hasAll(['userId', 'role', 'company', 'stage', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'role', 'company', 'stage', 'notes', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll([
+          'userId',
+          'jobDescription',
+          'companyName',
+          'jobTitle',
+          'location',
+          'salary',
+          'yearsOfExperience',
+          'keySkills',
+          'jobType',
+          'applicationLink',
+          'applied',
+          'appliedVia',
+          'dateApplied',
+          'deadline',
+          'status',
+          'contactPerson',
+          'notes',
+          'statusHistory',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'jobDescription',
+          'companyName',
+          'jobTitle',
+          'location',
+          'salary',
+          'yearsOfExperience',
+          'keySkills',
+          'jobType',
+          'applicationLink',
+          'applied',
+          'appliedVia',
+          'dateApplied',
+          'deadline',
+          'status',
+          'contactPerson',
+          'notes',
+          'statusHistory',
+          'createdAt',
+          'updatedAt'
+        ])
         && data.userId is string
         && isValidId(data.userId)
         && data.userId == userId
         && data.userId == request.auth.uid
-        && data.role is string
-        && data.role.size() >= 1
-        && data.role.size() <= 160
-        && data.company is string
-        && data.company.size() >= 1
-        && data.company.size() <= 160
-        && data.stage is string
-        && data.stage.size() >= 1
-        && data.stage.size() <= 20
-        && data.stage in ['Applied', 'Interviewing', 'Offer', 'Archived']
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000))
+        && data.jobDescription is string
+        && data.jobDescription.size() >= 1
+        && data.jobDescription.size() <= 20000
+        && data.companyName is string
+        && data.companyName.size() <= 300
+        && data.jobTitle is string
+        && data.jobTitle.size() <= 300
+        && (data.companyName.size() >= 1 || data.jobTitle.size() >= 1)
+        && data.location is string
+        && data.location.size() <= 300
+        && data.salary is string
+        && data.salary.size() <= 300
+        && data.yearsOfExperience is string
+        && data.yearsOfExperience.size() <= 300
+        && data.keySkills is list
+        && data.keySkills.size() <= 50
+        && (data.keySkills.size() == 0 || (data.keySkills[0] is string && data.keySkills[0].size() <= 100))
+        && data.jobType is string
+        && data.jobType.size() <= 20
+        && data.jobType in ['', 'Remote', 'Hybrid', 'On-site']
+        && data.applicationLink is string
+        && data.applicationLink.size() <= 300
+        && data.applied is bool
+        && data.appliedVia is string
+        && data.appliedVia.size() <= 300
+        && isValidDateString(data.dateApplied)
+        && (data.applied == true || (data.dateApplied == '' && data.appliedVia == ''))
+        && isValidDateString(data.deadline)
+        && isAllowedStatus(data.status)
+        && data.contactPerson is string
+        && data.contactPerson.size() <= 300
+        && data.notes is string
+        && data.notes.size() <= 5000
+        && data.statusHistory is list
+        && data.statusHistory.size() >= 1
+        && data.statusHistory.size() <= 100
+        && isValidStatusHistoryEntry(data.statusHistory[0])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    // Master Gate: verify parent user profile exists and belongs to the signed-in user.
+    // Master Gate: verify parent user record exists with recorded consent.
     function hasParentUserProfile(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
-        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+        && get(/databases/$(database)/documents/users/$(userId)).data.consentPolicyVersion == 'v1';
     }
 
-    // --- /users/{userId} (Private Profile & PII) ---
+    // --- /users/{userId} (Private Account, Consent & Activity) ---
     match /users/{userId} {
       allow get: if isSignedIn()
         && isValidId(userId)
@@ -84,26 +209,28 @@ service cloud.firestore {
 
       allow list: if false;
 
-      allow create: if isVerifiedUser()
+      allow create: if isEligibleWriter()
         && isValidId(userId)
         && request.auth.uid == userId
-        && isValidUserProfile(incoming(), userId)
+        && isValidUserProfile(incoming())
+        && matchesAuthProvider(incoming().signInMethod)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().consentAt == request.time
+        && incoming().lastActiveAt == request.time;
 
-      allow update: if isVerifiedUser()
+      allow update: if isEligibleWriter()
         && isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
+        && isValidUserProfile(incoming())
         && request.auth.uid == userId
-        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().signInMethod == existing().signInMethod
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
-        );
+        && incoming().consentAt == existing().consentAt
+        && incoming().consentPolicyVersion == existing().consentPolicyVersion
+        && incoming().lastActiveAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt']);
 
-      allow delete: if isVerifiedUser()
+      allow delete: if isEligibleWriter()
         && isValidId(userId)
         && request.auth.uid == userId;
 
@@ -119,9 +246,10 @@ service cloud.firestore {
         allow list: if isSignedIn()
           && isValidId(userId)
           && request.auth.uid == userId
-          && existing().userId == request.auth.uid;
+          && existing().userId == request.auth.uid
+          && hasParentUserProfile(userId);
 
-        allow create: if isVerifiedUser()
+        allow create: if isEligibleWriter()
           && isValidId(userId)
           && isValidId(applicationId)
           && request.auth.uid == userId
@@ -130,7 +258,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && hasParentUserProfile(userId);
 
-        allow update: if isVerifiedUser()
+        allow update: if isEligibleWriter()
           && isValidId(userId)
           && isValidId(applicationId)
           && isValidApplication(incoming(), userId)
@@ -139,15 +267,39 @@ service cloud.firestore {
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && existing().stage != 'Archived'
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['role', 'company', 'notes', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['role', 'company', 'stage', 'notes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'statusHistory',
+              'applied',
+              'appliedVia',
+              'dateApplied',
+              'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'jobDescription',
+              'companyName',
+              'jobTitle',
+              'location',
+              'salary',
+              'yearsOfExperience',
+              'keySkills',
+              'jobType',
+              'applicationLink',
+              'applied',
+              'appliedVia',
+              'dateApplied',
+              'deadline',
+              'status',
+              'contactPerson',
+              'notes',
+              'statusHistory',
+              'updatedAt'
+            ])
           )
           && hasParentUserProfile(userId);
 
-        allow delete: if isVerifiedUser()
+        allow delete: if isEligibleWriter()
           && isValidId(userId)
           && isValidId(applicationId)
           && request.auth.uid == userId

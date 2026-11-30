@@ -1,16 +1,40 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
+  EmailAuthProvider,
   GoogleAuthProvider,
+  browserLocalPersistence,
+  browserSessionPersistence,
+  createUserWithEmailAndPassword,
+  deleteUser,
   getAuth,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
+  sendPasswordResetEmail,
+  setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  type User,
   type UserCredential,
 } from 'firebase/auth';
 import {
+  Timestamp,
+  addDoc,
+  collection,
+  deleteDoc,
   doc,
+  getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
   initializeFirestore,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -34,6 +58,104 @@ function createFirestore(): Firestore {
 export const db = createFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+export const CONSENT_POLICY_VERSION = 'v1' as const;
+export type SignInMethod = 'google' | 'email';
+
+export type ApplicationStatus =
+  | 'Not applied'
+  | 'Pending'
+  | 'Online test'
+  | 'Interview'
+  | 'Waiting for offer'
+  | 'Offer received'
+  | 'Not gotten'
+  | 'No response';
+
+export const APPLICATION_STATUSES: readonly ApplicationStatus[] = [
+  'Not applied',
+  'Pending',
+  'Online test',
+  'Interview',
+  'Waiting for offer',
+  'Offer received',
+  'Not gotten',
+  'No response',
+] as const;
+
+export const APPLIED_APPLICATION_STATUSES: readonly ApplicationStatus[] = [
+  'Pending',
+  'Online test',
+  'Interview',
+  'Waiting for offer',
+  'Offer received',
+  'Not gotten',
+  'No response',
+] as const;
+
+export const REPLY_STATUSES: ReadonlySet<ApplicationStatus> = new Set([
+  'Online test',
+  'Interview',
+  'Waiting for offer',
+  'Offer received',
+  'Not gotten',
+]);
+
+export type JobType = '' | 'Remote' | 'Hybrid' | 'On-site';
+
+export interface StatusHistoryEntry {
+  status: ApplicationStatus;
+  date: Timestamp;
+}
+
+export interface ApplicationRecord {
+  id: string;
+  userId: string;
+  jobDescription: string;
+  companyName: string;
+  jobTitle: string;
+  location: string;
+  salary: string;
+  yearsOfExperience: string;
+  keySkills: string[];
+  jobType: JobType;
+  applicationLink: string;
+  applied: boolean;
+  appliedVia: string;
+  dateApplied: string;
+  deadline: string;
+  status: ApplicationStatus;
+  contactPerson: string;
+  notes: string;
+  statusHistory: StatusHistoryEntry[];
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface NewApplicationInput {
+  jobDescription: string;
+  companyName: string;
+  jobTitle: string;
+  location: string;
+  salary: string;
+  yearsOfExperience: string;
+  keySkills: string[];
+  jobType: JobType;
+  applicationLink: string;
+  applied: boolean;
+  appliedVia: string;
+  dateApplied: string;
+  deadline: string;
+}
+
+export interface UserRecord {
+  email: string;
+  signInMethod: SignInMethod;
+  createdAt: Timestamp | null;
+  consentAt: Timestamp | null;
+  consentPolicyVersion: typeof CONSENT_POLICY_VERSION;
+  lastActiveAt: Timestamp | null;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -87,12 +209,581 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function signInWithGoogle(): Promise<UserCredential> {
+export async function applyAuthPersistence(
+  keepSignedIn: boolean
+): Promise<void> {
+  await setPersistence(
+    auth,
+    keepSignedIn ? browserLocalPersistence : browserSessionPersistence
+  );
+}
+
+export async function signInWithGoogle(
+  keepSignedIn: boolean
+): Promise<UserCredential> {
+  await applyAuthPersistence(keepSignedIn);
   return signInWithPopup(auth, googleProvider);
+}
+
+export async function signInWithEmail(
+  email: string,
+  password: string,
+  keepSignedIn: boolean
+): Promise<UserCredential> {
+  await applyAuthPersistence(keepSignedIn);
+  return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+export async function createEmailAccount(
+  email: string,
+  password: string,
+  keepSignedIn: boolean
+): Promise<UserCredential> {
+  await applyAuthPersistence(keepSignedIn);
+  return createUserWithEmailAndPassword(auth, email.trim(), password);
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function signOutUser(): Promise<void> {
   return signOut(auth);
+}
+
+export async function deleteUnconsentedUser(user: User): Promise<void> {
+  try {
+    await deleteUser(user);
+  } catch {
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore secondary sign-out failures during cleanup.
+    }
+  }
+}
+
+export async function getUserRecord(uid: string): Promise<UserRecord | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) {
+      return null;
+    }
+    const data = snap.data();
+    return {
+      email: typeof data.email === 'string' ? data.email : '',
+      signInMethod: data.signInMethod === 'google' ? 'google' : 'email',
+      createdAt: data.createdAt instanceof Timestamp ? data.createdAt : null,
+      consentAt: data.consentAt instanceof Timestamp ? data.consentAt : null,
+      consentPolicyVersion: CONSENT_POLICY_VERSION,
+      lastActiveAt:
+        data.lastActiveAt instanceof Timestamp ? data.lastActiveAt : null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function createUserRecordWithConsent(
+  user: User,
+  signInMethod: SignInMethod
+): Promise<UserRecord> {
+  const path = `users/${user.uid}`;
+  const email = (user.email || '').trim().slice(0, 254);
+  try {
+    await setDoc(doc(db, 'users', user.uid), {
+      email,
+      signInMethod,
+      createdAt: serverTimestamp(),
+      consentAt: serverTimestamp(),
+      consentPolicyVersion: CONSENT_POLICY_VERSION,
+      lastActiveAt: serverTimestamp(),
+    });
+    const now = Timestamp.now();
+    return {
+      email,
+      signInMethod,
+      createdAt: now,
+      consentAt: now,
+      consentPolicyVersion: CONSENT_POLICY_VERSION,
+      lastActiveAt: now,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function touchUserLastActive(uid: string): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      lastActiveAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const ALLOWED_STATUS_SET: ReadonlySet<string> = new Set(APPLICATION_STATUSES);
+const ALLOWED_JOB_TYPES: ReadonlySet<string> = new Set([
+  '',
+  'Remote',
+  'Hybrid',
+  'On-site',
+]);
+
+function sanitizeDateString(value: string): string {
+  const trimmed = value.trim();
+  return DATE_RE.test(trimmed) ? trimmed : '';
+}
+
+function parseApplicationDoc(
+  id: string,
+  data: Record<string, unknown>,
+  fallbackUid: string
+): ApplicationRecord {
+  const rawSkills = Array.isArray(data.keySkills) ? data.keySkills : [];
+  const keySkills = rawSkills
+    .filter((item): item is string => typeof item === 'string')
+    .slice(0, 50);
+
+  const rawJobType = typeof data.jobType === 'string' ? data.jobType : '';
+  const jobType: JobType = ALLOWED_JOB_TYPES.has(rawJobType)
+    ? (rawJobType as JobType)
+    : '';
+
+  const rawStatus = typeof data.status === 'string' ? data.status : 'Pending';
+  const status: ApplicationStatus = ALLOWED_STATUS_SET.has(rawStatus)
+    ? (rawStatus as ApplicationStatus)
+    : 'Pending';
+
+  const rawHistory = Array.isArray(data.statusHistory) ? data.statusHistory : [];
+  const statusHistory: StatusHistoryEntry[] = rawHistory
+    .filter(
+      (entry): entry is { status: string; date: Timestamp } =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        typeof (entry as { status?: unknown }).status === 'string' &&
+        ALLOWED_STATUS_SET.has((entry as { status: string }).status) &&
+        (entry as { date?: unknown }).date instanceof Timestamp
+    )
+    .map((entry) => ({
+      status: entry.status as ApplicationStatus,
+      date: entry.date,
+    }));
+
+  return {
+    id,
+    userId: typeof data.userId === 'string' ? data.userId : fallbackUid,
+    jobDescription:
+      typeof data.jobDescription === 'string' ? data.jobDescription : '',
+    companyName: typeof data.companyName === 'string' ? data.companyName : '',
+    jobTitle: typeof data.jobTitle === 'string' ? data.jobTitle : '',
+    location: typeof data.location === 'string' ? data.location : '',
+    salary: typeof data.salary === 'string' ? data.salary : '',
+    yearsOfExperience:
+      typeof data.yearsOfExperience === 'string' ? data.yearsOfExperience : '',
+    keySkills,
+    jobType,
+    applicationLink:
+      typeof data.applicationLink === 'string' ? data.applicationLink : '',
+    applied: typeof data.applied === 'boolean' ? data.applied : true,
+    appliedVia: typeof data.appliedVia === 'string' ? data.appliedVia : '',
+    dateApplied: typeof data.dateApplied === 'string' ? data.dateApplied : '',
+    deadline: typeof data.deadline === 'string' ? data.deadline : '',
+    status,
+    contactPerson:
+      typeof data.contactPerson === 'string' ? data.contactPerson : '',
+    notes: typeof data.notes === 'string' ? data.notes : '',
+    statusHistory,
+    createdAt: data.createdAt instanceof Timestamp ? data.createdAt : null,
+    updatedAt: data.updatedAt instanceof Timestamp ? data.updatedAt : null,
+  };
+}
+
+export function subscribeToApplications(
+  uid: string,
+  onData: (applications: ApplicationRecord[]) => void,
+  onError: (error: Error) => void
+): () => void {
+  const path = `users/${uid}/applications`;
+  const q = query(
+    collection(db, 'users', uid, 'applications'),
+    where('userId', '==', uid)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((docSnap) =>
+        parseApplicationDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          uid
+        )
+      );
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function createApplication(
+  uid: string,
+  input: NewApplicationInput
+): Promise<string> {
+  const path = `users/${uid}/applications`;
+  const status: ApplicationStatus = input.applied ? 'Pending' : 'Not applied';
+  const cleanedSkills = input.keySkills
+    .map((skill) => skill.trim().slice(0, 100))
+    .filter((skill) => skill.length > 0)
+    .slice(0, 50);
+
+  const payload = {
+    userId: uid,
+    jobDescription: input.jobDescription.trim().slice(0, 20000),
+    companyName: input.companyName.trim().slice(0, 300),
+    jobTitle: input.jobTitle.trim().slice(0, 300),
+    location: input.location.trim().slice(0, 300),
+    salary: input.salary.trim().slice(0, 300),
+    yearsOfExperience: input.yearsOfExperience.trim().slice(0, 300),
+    keySkills: cleanedSkills,
+    jobType: input.jobType,
+    applicationLink: input.applicationLink.trim().slice(0, 300),
+    applied: input.applied,
+    appliedVia: input.applied ? input.appliedVia.trim().slice(0, 300) : '',
+    dateApplied: input.applied ? sanitizeDateString(input.dateApplied) : '',
+    deadline: sanitizeDateString(input.deadline),
+    status,
+    contactPerson: '',
+    notes: '',
+    statusHistory: [
+      {
+        status,
+        date: Timestamp.now(),
+      },
+    ],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const ref = await addDoc(collection(db, 'users', uid, 'applications'), payload);
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateApplicationStatus(
+  uid: string,
+  application: ApplicationRecord,
+  newStatus: ApplicationStatus,
+  todayDateStr: string
+): Promise<{ markedAppliedToday: boolean }> {
+  const path = `users/${uid}/applications/${application.id}`;
+  const docRef = doc(db, 'users', uid, 'applications', application.id);
+
+  const markedAppliedToday =
+    !application.applied && newStatus !== 'Not applied';
+  const nextApplied = markedAppliedToday ? true : application.applied;
+  const nextDateApplied = markedAppliedToday
+    ? sanitizeDateString(todayDateStr)
+    : application.dateApplied;
+  const nextAppliedVia = nextApplied ? application.appliedVia : '';
+
+  const newEntry: StatusHistoryEntry = {
+    status: newStatus,
+    date: Timestamp.now(),
+  };
+  const existingHistory = application.statusHistory.filter(
+    (entry) =>
+      ALLOWED_STATUS_SET.has(entry.status) && entry.date instanceof Timestamp
+  );
+  const nextHistory = [...existingHistory, newEntry].slice(-100);
+
+  try {
+    if (application.createdAt instanceof Timestamp) {
+      await setDoc(docRef, {
+        userId: application.userId,
+        jobDescription: application.jobDescription,
+        companyName: application.companyName,
+        jobTitle: application.jobTitle,
+        location: application.location,
+        salary: application.salary,
+        yearsOfExperience: application.yearsOfExperience,
+        keySkills: application.keySkills,
+        jobType: application.jobType,
+        applicationLink: application.applicationLink,
+        applied: nextApplied,
+        appliedVia: nextAppliedVia,
+        dateApplied: nextDateApplied,
+        deadline: application.deadline,
+        status: newStatus,
+        contactPerson: application.contactPerson,
+        notes: application.notes,
+        statusHistory: nextHistory,
+        createdAt: application.createdAt,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(docRef, {
+        applied: nextApplied,
+        appliedVia: nextAppliedVia,
+        dateApplied: nextDateApplied,
+        status: newStatus,
+        statusHistory: nextHistory,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { markedAppliedToday };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface ApplicationDetailsUpdate {
+  companyName: string;
+  jobTitle: string;
+  location: string;
+  salary: string;
+  yearsOfExperience: string;
+  keySkills: string[];
+  jobType: JobType;
+  applicationLink: string;
+  appliedVia: string;
+  dateApplied: string;
+  deadline: string;
+  contactPerson: string;
+  notes: string;
+}
+
+export function subscribeToApplication(
+  uid: string,
+  applicationId: string,
+  onData: (application: ApplicationRecord | null) => void,
+  onError: (error: Error) => void
+): () => void {
+  const path = `users/${uid}/applications/${applicationId}`;
+  const docRef = doc(db, 'users', uid, 'applications', applicationId);
+
+  return onSnapshot(
+    docRef,
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(null);
+        return;
+      }
+      onData(
+        parseApplicationDoc(
+          snapshot.id,
+          snapshot.data() as Record<string, unknown>,
+          uid
+        )
+      );
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function updateApplicationDetails(
+  uid: string,
+  application: ApplicationRecord,
+  updates: ApplicationDetailsUpdate
+): Promise<void> {
+  const path = `users/${uid}/applications/${application.id}`;
+  const docRef = doc(db, 'users', uid, 'applications', application.id);
+
+  const companyName = updates.companyName.trim().slice(0, 300);
+  const jobTitle = updates.jobTitle.trim().slice(0, 300);
+  const location = updates.location.trim().slice(0, 300);
+  const salary = updates.salary.trim().slice(0, 300);
+  const yearsOfExperience = updates.yearsOfExperience.trim().slice(0, 300);
+  const keySkills = updates.keySkills
+    .map((skill) => skill.trim().slice(0, 100))
+    .filter((skill) => skill.length > 0)
+    .slice(0, 50);
+  const jobType: JobType = ALLOWED_JOB_TYPES.has(updates.jobType)
+    ? updates.jobType
+    : '';
+  const applicationLink = updates.applicationLink.trim().slice(0, 300);
+  const appliedVia = application.applied
+    ? updates.appliedVia.trim().slice(0, 300)
+    : '';
+  const dateApplied = application.applied
+    ? sanitizeDateString(updates.dateApplied)
+    : '';
+  const deadline = sanitizeDateString(updates.deadline);
+  const contactPerson = updates.contactPerson.trim().slice(0, 300);
+  const notes = updates.notes.slice(0, 5000);
+
+  const validHistory = application.statusHistory.filter(
+    (entry) =>
+      ALLOWED_STATUS_SET.has(entry.status) && entry.date instanceof Timestamp
+  );
+  const statusHistory =
+    validHistory.length > 0
+      ? validHistory.slice(-100)
+      : [{ status: application.status, date: Timestamp.now() }];
+
+  try {
+    if (application.createdAt instanceof Timestamp) {
+      await setDoc(docRef, {
+        userId: application.userId,
+        jobDescription: application.jobDescription,
+        companyName,
+        jobTitle,
+        location,
+        salary,
+        yearsOfExperience,
+        keySkills,
+        jobType,
+        applicationLink,
+        applied: application.applied,
+        appliedVia,
+        dateApplied,
+        deadline,
+        status: application.status,
+        contactPerson,
+        notes,
+        statusHistory,
+        createdAt: application.createdAt,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(docRef, {
+        companyName,
+        jobTitle,
+        location,
+        salary,
+        yearsOfExperience,
+        keySkills,
+        jobType,
+        applicationLink,
+        appliedVia,
+        dateApplied,
+        deadline,
+        contactPerson,
+        notes,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteApplication(
+  uid: string,
+  applicationId: string
+): Promise<void> {
+  const path = `users/${uid}/applications/${applicationId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'applications', applicationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function getAllUserApplications(
+  uid: string
+): Promise<ApplicationRecord[]> {
+  const path = `users/${uid}/applications`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'applications'),
+      where('userId', '==', uid)
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((docSnap) =>
+      parseApplicationDoc(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>,
+        uid
+      )
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function reauthenticateWithPassword(
+  user: User,
+  password: string
+): Promise<void> {
+  const email = user.email?.trim() || '';
+  const credential = EmailAuthProvider.credential(email, password);
+  await reauthenticateWithCredential(user, credential);
+}
+
+export async function reauthenticateWithGooglePopup(
+  user: User
+): Promise<void> {
+  await reauthenticateWithPopup(user, googleProvider);
+}
+
+export async function deleteUserAccountDataAndAuth(user: User): Promise<void> {
+  const uid = user.uid;
+  const userDocRef = doc(db, 'users', uid);
+  const userPath = `users/${uid}`;
+  const appsPath = `users/${uid}/applications`;
+
+  // Check whether the user record still exists. If a previous attempt already
+  // deleted all applications and the user record before failing on Auth delete,
+  // skipping directly to deleteUser(user) keeps retrying safe and rule-compliant.
+  let userDocExists = false;
+  try {
+    const userSnap = await getDoc(userDocRef);
+    userDocExists = userSnap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+
+  if (userDocExists) {
+    // (a) Delete every document in users/{userId}/applications in batches <= 400
+    try {
+      const q = query(
+        collection(db, 'users', uid, 'applications'),
+        where('userId', '==', uid)
+      );
+      const snapshot = await getDocs(q);
+      const docs = snapshot.docs;
+      const batchLimit = 400;
+      for (let i = 0; i < docs.length; i += batchLimit) {
+        const batch = writeBatch(db);
+        for (const docSnap of docs.slice(i, i + batchLimit)) {
+          batch.delete(docSnap.ref);
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, appsPath);
+    }
+
+    // (b) Delete the user record users/{userId}
+    try {
+      await deleteDoc(userDocRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, userPath);
+    }
+  }
+
+  // (c) Delete the Firebase Authentication login (never sign out on failure)
+  await deleteUser(user);
 }
 
 async function testConnection(): Promise<void> {

@@ -12,13 +12,20 @@ export function Sidebar({ currentRoute, onNavigate, onOpenAdd }: SidebarProps) {
       aria-label="Primary navigation"
       className="hidden md:flex md:flex-col md:w-56 lg:w-60 shrink-0 sticky top-0 h-screen border-r border-rule bg-paper"
     >
-      <div className="px-7 pt-8 pb-6 border-b border-rule">
+      <div className="px-7 py-6 border-b border-rule">
         <button
           type="button"
           onClick={() => onNavigate('home')}
-          className="font-serif text-[1.625rem] font-medium leading-none tracking-[-0.025em] text-ink hover:text-terracotta transition-colors text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-terracotta rounded-[3px]"
+          aria-label="JobRev Home"
+          className="inline-flex items-center min-h-[44px] py-1 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-terracotta rounded-[3px]"
         >
-          JobRev
+          <img
+            src="/assets/aistudio/jobrev_wide_app_9b656242.png"
+            alt="JobRev"
+            width={726}
+            height={247}
+            className="h-8 w-auto block"
+          />
         </button>
       </div>
 
@@ -53,8 +60,8 @@ export function Sidebar({ currentRoute, onNavigate, onOpenAdd }: SidebarProps) {
           aria-current={currentRoute === 'add' ? 'page' : undefined}
           className={`w-full min-h-[44px] px-4 py-2.5 text-sm font-medium rounded-[3px] transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta ${
             currentRoute === 'add'
-              ? 'bg-terracotta-dark text-paper-light'
-              : 'bg-terracotta hover:bg-terracotta-dark text-paper-light'
+              ? 'bg-terracotta/90 text-paper-light'
+              : 'bg-terracotta hover:bg-terracotta/90 text-paper-light'
           }`}
         >
           Add application

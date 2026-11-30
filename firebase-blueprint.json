@@ -2,41 +2,52 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private profile record for an authenticated JobRev user.",
+      "description": "Private profile and consent record for an authenticated JobRev user.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "description": "Firebase Auth UID matching the document ID.",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "displayName": {
-          "type": "string",
-          "description": "User's display name from Google Sign-In.",
-          "minLength": 1,
-          "maxLength": 120
-        },
         "email": {
           "type": "string",
           "format": "email",
-          "description": "Verified email address (PII, restricted to owner only).",
+          "description": "Account email address (PII, restricted to owner only).",
           "minLength": 3,
           "maxLength": 254
+        },
+        "signInMethod": {
+          "type": "string",
+          "description": "Authentication method used when creating the JobRev account.",
+          "enum": ["google", "email"],
+          "maxLength": 16
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the user record was created."
         },
-        "updatedAt": {
+        "consentAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the user record was last updated."
+          "description": "Server timestamp when the user agreed to Terms of Service and Privacy Policy."
+        },
+        "consentPolicyVersion": {
+          "type": "string",
+          "description": "Version identifier of the policy accepted at sign-up.",
+          "enum": ["v1"],
+          "maxLength": 16
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent recorded activity (updated at most once per hour)."
         }
       },
-      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+      "required": [
+        "email",
+        "signInMethod",
+        "createdAt",
+        "consentAt",
+        "consentPolicyVersion",
+        "lastActiveAt"
+      ]
     },
     "Application": {
       "title": "Application",
@@ -50,47 +61,141 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "role": {
+        "jobDescription": {
           "type": "string",
-          "description": "Title of the position applied for.",
+          "description": "Full job description text pasted by the user.",
           "minLength": 1,
-          "maxLength": 160
+          "maxLength": 20000
         },
-        "company": {
+        "companyName": {
           "type": "string",
-          "description": "Name of the hiring organisation.",
-          "minLength": 1,
-          "maxLength": 160
+          "description": "Hiring company name.",
+          "maxLength": 300
         },
-        "stage": {
+        "jobTitle": {
           "type": "string",
-          "description": "Current stage in the application ledger.",
-          "enum": ["Applied", "Interviewing", "Offer", "Archived"],
+          "description": "Role or job title.",
+          "maxLength": 300
+        },
+        "location": {
+          "type": "string",
+          "description": "Role location.",
+          "maxLength": 300
+        },
+        "salary": {
+          "type": "string",
+          "description": "Compensation range or salary text.",
+          "maxLength": 300
+        },
+        "yearsOfExperience": {
+          "type": "string",
+          "description": "Expected years of experience.",
+          "maxLength": 300
+        },
+        "keySkills": {
+          "type": "array",
+          "description": "List of key skills (up to 50 items)."
+        },
+        "jobType": {
+          "type": "string",
+          "description": "Work arrangement: Remote, Hybrid, On-site, or empty when not stated.",
+          "enum": ["", "Remote", "Hybrid", "On-site"],
           "maxLength": 20
+        },
+        "applicationLink": {
+          "type": "string",
+          "description": "Optional URL for the job listing or application portal.",
+          "maxLength": 300
+        },
+        "applied": {
+          "type": "boolean",
+          "description": "Whether the user has already applied."
+        },
+        "appliedVia": {
+          "type": "string",
+          "description": "Free-typed platform used to apply (empty when not yet applied).",
+          "maxLength": 300
+        },
+        "dateApplied": {
+          "type": "string",
+          "description": "Plain YYYY-MM-DD date applied, or empty string when none.",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+        },
+        "deadline": {
+          "type": "string",
+          "description": "Optional plain YYYY-MM-DD application deadline, or empty string when none.",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Current application status.",
+          "enum": [
+            "Not applied",
+            "Pending",
+            "Online test",
+            "Interview",
+            "Waiting for offer",
+            "Offer received",
+            "Not gotten",
+            "No response"
+          ],
+          "maxLength": 30
+        },
+        "contactPerson": {
+          "type": "string",
+          "description": "Optional contact person name or details.",
+          "maxLength": 300
         },
         "notes": {
           "type": "string",
-          "description": "Optional journal notes for the application.",
-          "maxLength": 4000
+          "description": "Optional personal notes for this application.",
+          "maxLength": 5000
+        },
+        "statusHistory": {
+          "type": "array",
+          "description": "Ordered list of { status, date } entries tracking status changes."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the entry was logged."
+          "description": "Server timestamp when the application was saved."
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the entry was last modified."
+          "description": "Server timestamp when the application was last updated."
         }
       },
-      "required": ["userId", "role", "company", "stage", "createdAt", "updatedAt"]
+      "required": [
+        "userId",
+        "jobDescription",
+        "companyName",
+        "jobTitle",
+        "location",
+        "salary",
+        "yearsOfExperience",
+        "keySkills",
+        "jobType",
+        "applicationLink",
+        "applied",
+        "appliedVia",
+        "dateApplied",
+        "deadline",
+        "status",
+        "contactPerson",
+        "notes",
+        "statusHistory",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile documents restricted strictly to the owning authenticated user."
+      "description": "Private user account, consent, and activity documents restricted strictly to the owning authenticated user."
     },
     "/users/{userId}/applications/{applicationId}": {
       "schema": { "$ref": "#/entities/Application" },

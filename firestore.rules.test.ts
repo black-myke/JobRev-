@@ -5,13 +5,49 @@
  */
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
-const VALID_STAGES = new Set(['Applied', 'Interviewing', 'Offer', 'Archived']);
+const DATE_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const VALID_STATUSES = new Set([
+  'Not applied',
+  'Pending',
+  'Online test',
+  'Interview',
+  'Waiting for offer',
+  'Offer received',
+  'Not gotten',
+  'No response',
+]);
+const VALID_JOB_TYPES = new Set(['', 'Remote', 'Hybrid', 'On-site']);
+const VALID_METHODS = new Set(['google', 'email']);
 const SERVER_TIME = 'SERVER_TIMESTAMP';
+
+const APPLICATION_KEYS = [
+  'userId',
+  'jobDescription',
+  'companyName',
+  'jobTitle',
+  'location',
+  'salary',
+  'yearsOfExperience',
+  'keySkills',
+  'jobType',
+  'applicationLink',
+  'applied',
+  'appliedVia',
+  'dateApplied',
+  'deadline',
+  'status',
+  'contactPerson',
+  'notes',
+  'statusHistory',
+  'createdAt',
+  'updatedAt',
+];
 
 interface AuthContext {
   uid: string;
   email: string;
   emailVerified: boolean;
+  provider: 'google.com' | 'password';
 }
 
 type DocData = Record<string, unknown>;
@@ -25,28 +61,39 @@ function isValidId(id: unknown): id is string {
   );
 }
 
-function isValidUserProfile(
-  data: DocData,
-  userId: string,
-  auth: AuthContext
-): boolean {
+function isValidDateString(val: unknown): val is string {
+  return typeof val === 'string' && (val === '' || DATE_PATTERN.test(val));
+}
+
+function isEligibleWriter(auth: AuthContext | null): auth is AuthContext {
+  return (
+    auth !== null && (auth.emailVerified || auth.provider === 'password')
+  );
+}
+
+function isValidUserProfile(data: DocData, auth: AuthContext): boolean {
   const keys = Object.keys(data);
-  const required = ['uid', 'displayName', 'email', 'createdAt', 'updatedAt'];
+  const required = [
+    'email',
+    'signInMethod',
+    'createdAt',
+    'consentAt',
+    'consentPolicyVersion',
+    'lastActiveAt',
+  ];
   if (!required.every((k) => k in data)) return false;
   if (!keys.every((k) => required.includes(k))) return false;
   return (
-    isValidId(data.uid) &&
-    data.uid === userId &&
-    data.uid === auth.uid &&
-    typeof data.displayName === 'string' &&
-    data.displayName.length >= 1 &&
-    data.displayName.length <= 120 &&
     typeof data.email === 'string' &&
     data.email.length >= 3 &&
     data.email.length <= 254 &&
     data.email === auth.email &&
+    typeof data.signInMethod === 'string' &&
+    VALID_METHODS.has(data.signInMethod) &&
+    data.consentPolicyVersion === 'v1' &&
     typeof data.createdAt === 'string' &&
-    typeof data.updatedAt === 'string'
+    typeof data.consentAt === 'string' &&
+    typeof data.lastActiveAt === 'string'
   );
 }
 
@@ -56,46 +103,96 @@ function isValidApplication(
   auth: AuthContext
 ): boolean {
   const keys = Object.keys(data);
-  const required = [
-    'userId',
-    'role',
-    'company',
-    'stage',
-    'createdAt',
-    'updatedAt',
+  if (!APPLICATION_KEYS.every((k) => k in data)) return false;
+  if (!keys.every((k) => APPLICATION_KEYS.includes(k))) return false;
+  if (!isValidId(data.userId) || data.userId !== userId || data.userId !== auth.uid) {
+    return false;
+  }
+  if (
+    typeof data.jobDescription !== 'string' ||
+    data.jobDescription.length < 1 ||
+    data.jobDescription.length > 20000
+  ) {
+    return false;
+  }
+  const shortStrings = [
+    data.companyName,
+    data.jobTitle,
+    data.location,
+    data.salary,
+    data.yearsOfExperience,
+    data.applicationLink,
+    data.appliedVia,
+    data.contactPerson,
   ];
-  const allowed = [...required, 'notes'];
-  if (!required.every((k) => k in data)) return false;
-  if (!keys.every((k) => allowed.includes(k))) return false;
-  const notesValid =
-    !('notes' in data) ||
-    (typeof data.notes === 'string' && data.notes.length <= 4000);
-  return (
-    isValidId(data.userId) &&
-    data.userId === userId &&
-    data.userId === auth.uid &&
-    typeof data.role === 'string' &&
-    data.role.length >= 1 &&
-    data.role.length <= 160 &&
-    typeof data.company === 'string' &&
-    data.company.length >= 1 &&
-    data.company.length <= 160 &&
-    typeof data.stage === 'string' &&
-    data.stage.length >= 1 &&
-    data.stage.length <= 20 &&
-    VALID_STAGES.has(data.stage) &&
-    notesValid &&
-    typeof data.createdAt === 'string' &&
-    typeof data.updatedAt === 'string'
-  );
+  if (shortStrings.some((v) => typeof v !== 'string' || v.length > 300)) {
+    return false;
+  }
+  if (
+    (data.companyName as string).length === 0 &&
+    (data.jobTitle as string).length === 0
+  ) {
+    return false;
+  }
+  if (typeof data.notes !== 'string' || data.notes.length > 5000) return false;
+  if (
+    !Array.isArray(data.keySkills) ||
+    data.keySkills.length > 50 ||
+    (data.keySkills.length > 0 &&
+      (typeof data.keySkills[0] !== 'string' || data.keySkills[0].length > 100))
+  ) {
+    return false;
+  }
+  if (typeof data.jobType !== 'string' || !VALID_JOB_TYPES.has(data.jobType)) {
+    return false;
+  }
+  if (typeof data.applied !== 'boolean') return false;
+  if (!isValidDateString(data.dateApplied) || !isValidDateString(data.deadline)) {
+    return false;
+  }
+  if (!data.applied && (data.dateApplied !== '' || data.appliedVia !== '')) {
+    return false;
+  }
+  if (typeof data.status !== 'string' || !VALID_STATUSES.has(data.status)) {
+    return false;
+  }
+  if (
+    !Array.isArray(data.statusHistory) ||
+    data.statusHistory.length < 1 ||
+    data.statusHistory.length > 100
+  ) {
+    return false;
+  }
+  const firstEntry = data.statusHistory[0] as Record<string, unknown>;
+  if (
+    typeof firstEntry !== 'object' ||
+    firstEntry === null ||
+    typeof firstEntry.status !== 'string' ||
+    !VALID_STATUSES.has(firstEntry.status) ||
+    !(firstEntry.date instanceof Date)
+  ) {
+    return false;
+  }
+  return typeof data.createdAt === 'string' && typeof data.updatedAt === 'string';
 }
 
 function canGetUser(auth: AuthContext | null, userId: string): boolean {
   return auth !== null && isValidId(userId) && auth.uid === userId;
 }
 
-function canListUsers(): boolean {
-  return false;
+function canGetApplication(
+  auth: AuthContext | null,
+  userId: string,
+  appId: string,
+  parentHasConsent: boolean
+): boolean {
+  return (
+    auth !== null &&
+    isValidId(userId) &&
+    isValidId(appId) &&
+    auth.uid === userId &&
+    parentHasConsent
+  );
 }
 
 function canCreateUser(
@@ -103,58 +200,77 @@ function canCreateUser(
   userId: string,
   data: DocData
 ): boolean {
-  if (!auth || !auth.emailVerified) return false;
+  if (!isEligibleWriter(auth)) return false;
   return (
     isValidId(userId) &&
     auth.uid === userId &&
-    isValidUserProfile(data, userId, auth) &&
+    isValidUserProfile(data, auth) &&
     data.createdAt === SERVER_TIME &&
-    data.updatedAt === SERVER_TIME
+    data.consentAt === SERVER_TIME &&
+    data.lastActiveAt === SERVER_TIME
   );
+}
+
+function canUpdateUser(
+  auth: AuthContext | null,
+  userId: string,
+  existing: DocData,
+  incoming: DocData
+): boolean {
+  if (!isEligibleWriter(auth)) return false;
+  if (!isValidId(userId) || auth.uid !== userId) return false;
+  if (!isValidUserProfile(incoming, auth)) return false;
+  if (
+    incoming.email !== existing.email ||
+    incoming.signInMethod !== existing.signInMethod ||
+    incoming.createdAt !== existing.createdAt ||
+    incoming.consentAt !== existing.consentAt ||
+    incoming.consentPolicyVersion !== existing.consentPolicyVersion ||
+    incoming.lastActiveAt !== SERVER_TIME
+  ) {
+    return false;
+  }
+  const affected = Object.keys({ ...existing, ...incoming }).filter(
+    (k) => existing[k] !== incoming[k]
+  );
+  return affected.every((k) => k === 'lastActiveAt');
 }
 
 function canCreateApplication(
   auth: AuthContext | null,
   userId: string,
-  applicationId: string,
+  appId: string,
   data: DocData,
-  parentExistsAndOwned: boolean
+  parentHasConsent: boolean
 ): boolean {
-  if (!auth || !auth.emailVerified) return false;
+  if (!isEligibleWriter(auth)) return false;
   return (
     isValidId(userId) &&
-    isValidId(applicationId) &&
+    isValidId(appId) &&
     auth.uid === userId &&
     isValidApplication(data, userId, auth) &&
     data.createdAt === SERVER_TIME &&
     data.updatedAt === SERVER_TIME &&
-    parentExistsAndOwned
+    parentHasConsent
   );
 }
 
 function canUpdateApplication(
   auth: AuthContext | null,
   userId: string,
-  applicationId: string,
+  appId: string,
   existing: DocData,
   incoming: DocData,
-  parentExistsAndOwned: boolean
+  parentHasConsent: boolean
 ): boolean {
-  if (!auth || !auth.emailVerified) return false;
-  if (!isValidId(userId) || !isValidId(applicationId)) return false;
+  if (!isEligibleWriter(auth)) return false;
+  if (!isValidId(userId) || !isValidId(appId)) return false;
   if (!isValidApplication(incoming, userId, auth)) return false;
   if (auth.uid !== userId || existing.userId !== auth.uid) return false;
   if (incoming.userId !== existing.userId) return false;
   if (incoming.createdAt !== existing.createdAt) return false;
   if (incoming.updatedAt !== SERVER_TIME) return false;
-  if (existing.stage === 'Archived') return false;
-  const affected = Object.keys({ ...existing, ...incoming }).filter(
-    (k) => existing[k] !== incoming[k]
-  );
-  const allowedAction = affected.every((k) =>
-    ['role', 'company', 'stage', 'notes', 'updatedAt'].includes(k)
-  );
-  return allowedAction && parentExistsAndOwned;
+  return parentHasConsent;
 }
 
 export function runDirtyDozenSecurityAudit(): {
@@ -165,64 +281,83 @@ export function runDirtyDozenSecurityAudit(): {
     uid: 'alice',
     email: 'alice@example.com',
     emailVerified: true,
+    provider: 'google.com',
   };
   const bob: AuthContext = {
     uid: 'bob',
     email: 'bob@example.com',
     emailVerified: true,
+    provider: 'google.com',
   };
-  const unverifiedAlice: AuthContext = {
+  const unverifiedGoogle: AuthContext = {
     uid: 'alice',
     email: 'alice@example.com',
     emailVerified: false,
+    provider: 'google.com',
+  };
+
+  const baseUser: DocData = {
+    email: 'alice@example.com',
+    signInMethod: 'google',
+    createdAt: SERVER_TIME,
+    consentAt: SERVER_TIME,
+    consentPolicyVersion: 'v1',
+    lastActiveAt: SERVER_TIME,
   };
 
   const baseApp: DocData = {
     userId: 'alice',
-    role: 'Staff Engineer',
-    company: 'Paper & Ink Co',
-    stage: 'Applied',
+    jobDescription: 'We are hiring a thoughtful engineer to build calm tools.',
+    companyName: 'Paper & Ink Co',
+    jobTitle: 'Product Engineer',
+    location: 'London',
+    salary: '£80k–£95k',
+    yearsOfExperience: '3+ years',
+    keySkills: ['TypeScript', 'React'],
+    jobType: 'Hybrid',
+    applicationLink: 'https://example.com/jobs/1',
+    applied: true,
+    appliedVia: 'LinkedIn',
+    dateApplied: '2026-11-29',
+    deadline: '',
+    status: 'Pending',
+    contactPerson: '',
+    notes: '',
+    statusHistory: [{ status: 'Pending', date: new Date() }],
     createdAt: SERVER_TIME,
     updatedAt: SERVER_TIME,
   };
 
   const cases: Array<{ name: string; allowed: boolean }> = [
     { name: '1. Unauthenticated Read', allowed: canGetUser(null, 'alice') },
-    { name: '2. Cross-User PII Read', allowed: canGetUser(bob, 'alice') },
-    { name: '3. Users Collection Scrape', allowed: canListUsers() },
     {
-      name: '4. Unverified Email Write',
-      allowed: canCreateUser(unverifiedAlice, 'alice', {
-        uid: 'alice',
-        displayName: 'Alice',
-        email: 'alice@example.com',
-        createdAt: SERVER_TIME,
-        updatedAt: SERVER_TIME,
-      }),
+      name: '2. Cross-User Application Read',
+      allowed: canGetApplication(bob, 'alice', 'app1', true),
+    },
+    { name: '3. Users Collection Scrape', allowed: false },
+    {
+      name: '4. Unverified Google Write',
+      allowed: canCreateUser(unverifiedGoogle, 'alice', baseUser),
     },
     {
       name: '5. Shadow Field Injection',
-      allowed: canCreateUser(alice, 'alice', {
-        uid: 'alice',
-        displayName: 'Alice',
-        email: 'alice@example.com',
-        isAdmin: true,
-        createdAt: SERVER_TIME,
-        updatedAt: SERVER_TIME,
+      allowed: canCreateApplication(
+        alice,
+        'alice',
+        'app1',
+        { ...baseApp, isAdmin: true },
+        true
+      ),
+    },
+    {
+      name: '6. Immutable Consent Tampering',
+      allowed: canUpdateUser(alice, 'alice', baseUser, {
+        ...baseUser,
+        consentPolicyVersion: 'v2',
       }),
     },
     {
-      name: '6. Email Spoofing on Profile',
-      allowed: canCreateUser(alice, 'alice', {
-        uid: 'alice',
-        displayName: 'Alice',
-        email: 'other@example.com',
-        createdAt: SERVER_TIME,
-        updatedAt: SERVER_TIME,
-      }),
-    },
-    {
-      name: '7. Orphaned Application Create',
+      name: '7. Orphaned Application Without Consent',
       allowed: canCreateApplication(alice, 'alice', 'app1', baseApp, false),
     },
     {
@@ -246,36 +381,60 @@ export function runDirtyDozenSecurityAudit(): {
       ),
     },
     {
-      name: '10. Oversized String Exhaustion',
-      allowed: canCreateApplication(
-        alice,
-        'alice',
-        'app1',
-        { ...baseApp, role: 'x'.repeat(161) },
-        true
-      ),
+      name: '10. Legacy or Disallowed Status',
+      allowed:
+        canCreateApplication(
+          alice,
+          'alice',
+          'app1',
+          { ...baseApp, status: 'Archived' },
+          true
+        ) ||
+        canCreateApplication(
+          alice,
+          'alice',
+          'app1',
+          { ...baseApp, status: 'Applied' },
+          true
+        ),
     },
     {
-      name: '11. Value Poisoning & Forged Timestamp',
-      allowed: canUpdateApplication(
-        alice,
-        'alice',
-        'app1',
-        baseApp,
-        { ...baseApp, stage: 'Hired', updatedAt: 'CLIENT_FORGED_TIME' },
-        true
-      ),
+      name: '11. Oversized Text Exhaustion',
+      allowed:
+        canCreateApplication(
+          alice,
+          'alice',
+          'app1',
+          { ...baseApp, jobDescription: 'x'.repeat(20001) },
+          true
+        ) ||
+        canCreateApplication(
+          alice,
+          'alice',
+          'app1',
+          { ...baseApp, companyName: 'x'.repeat(301) },
+          true
+        ),
     },
     {
-      name: '12. Terminal State Bypass',
-      allowed: canUpdateApplication(
-        alice,
-        'alice',
-        'app1',
-        { ...baseApp, stage: 'Archived' },
-        { ...baseApp, stage: 'Offer', updatedAt: SERVER_TIME },
-        true
-      ),
+      name: '12. Forged Timestamp or Malformed Date',
+      allowed:
+        canUpdateApplication(
+          alice,
+          'alice',
+          'app1',
+          baseApp,
+          { ...baseApp, updatedAt: 'CLIENT_FORGED_TIME' },
+          true
+        ) ||
+        canUpdateApplication(
+          alice,
+          'alice',
+          'app1',
+          baseApp,
+          { ...baseApp, dateApplied: '11/29/2026' },
+          true
+        ),
     },
   ];
 

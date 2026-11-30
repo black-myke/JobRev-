@@ -24,7 +24,7 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
           type="button"
           onClick={() => onNavigate('home')}
           aria-current={currentRoute === 'home' ? 'page' : undefined}
-          className={tabClass('home')}
+          className={`${tabClass('home')} gap-1.5`}
         >
           {currentRoute === 'home' && (
             <span
@@ -32,6 +32,14 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
               className="absolute top-0 inset-x-4 h-[2px] bg-terracotta"
             />
           )}
+          <img
+            src="/assets/aistudio/jobrev_icon_app_87dba6ba.png"
+            alt=""
+            aria-hidden="true"
+            width={769}
+            height={1104}
+            className="h-5 w-auto block shrink-0"
+          />
           <span>Home</span>
         </button>
 
@@ -58,8 +66,8 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
             aria-current={currentRoute === 'add' ? 'page' : undefined}
             className={`-mt-6 w-[52px] h-[52px] rounded-full flex items-center justify-center border-[3px] border-paper transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta ${
               currentRoute === 'add'
-                ? 'bg-terracotta-dark text-paper-light'
-                : 'bg-terracotta hover:bg-terracotta-dark active:bg-terracotta-dark text-paper-light'
+                ? 'bg-terracotta/90 text-paper-light'
+                : 'bg-terracotta hover:bg-terracotta/90 active:bg-terracotta/90 text-paper-light'
             }`}
           >
             <svg
