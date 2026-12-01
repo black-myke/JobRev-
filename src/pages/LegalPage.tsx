@@ -93,7 +93,7 @@ function LegalTable({ columns, rows }: LegalTableProps) {
 const DATA_COLLECTED_ROWS: ReadonlyArray<readonly [string, string, string]> = [
   [
     'Account details',
-    'Your email address, and how you signed in (email or Google)',
+    'Your email address, how you signed in (email or Google), and your first name if your Google account shares it or if you type it in',
     'You, or your Google account',
   ],
   [
@@ -143,7 +143,7 @@ const PROVIDERS_ROWS: ReadonlyArray<readonly [string, string, string]> = [
   [
     'Google (Firebase Authentication and Google Sign-In)',
     'Login, password reset',
-    'Email, sign-in method, login records',
+    'Email, first name, sign-in method, login records',
   ],
   [
     'Google (Cloud Firestore)',
@@ -688,7 +688,7 @@ function PrivacyPolicyContent() {
           <p>
             JobRev stores a small amount of data in your browser only to work:
             to keep you signed in, and to remember which reminders you
-            dismissed.
+            dismissed. Your first name is used only to greet you inside JobRev.
           </p>
         </LegalSection>
 

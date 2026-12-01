@@ -108,6 +108,7 @@ export default function App() {
   );
   const [prefillApplicationLink, setPrefillApplicationLink] = useState('');
   const [addFormInstanceKey, setAddFormInstanceKey] = useState(0);
+  const [detailCompanyName, setDetailCompanyName] = useState('');
   const prevStatusRef = useRef(status);
 
   const currentRoute: AppRoute =
@@ -170,6 +171,73 @@ export default function App() {
     }
     prevStatusRef.current = status;
   }, [status, replacePath]);
+
+  useEffect(() => {
+    let title = 'JobRev: Track every job application in one place';
+    let allowIndexing = false;
+
+    if (locationState.kind === 'legal') {
+      title =
+        locationState.doc === 'terms'
+          ? 'Terms of Service | JobRev'
+          : 'Privacy Policy | JobRev';
+      allowIndexing = true;
+    } else if (locationState.kind === 'not-found') {
+      title = 'Page not found | JobRev';
+      allowIndexing = false;
+    } else if (status === 'loading') {
+      allowIndexing = currentRoute === 'home' && !selectedApplicationId;
+    } else if (status === 'signed-out') {
+      title = 'Sign in | JobRev';
+      allowIndexing = true;
+    } else if (status === 'needs-consent') {
+      title = 'Sign in | JobRev';
+      allowIndexing = false;
+    } else if (selectedApplicationId) {
+      const trimmedCompany = detailCompanyName.trim();
+      title = trimmedCompany
+        ? `${trimmedCompany} | JobRev`
+        : 'Application | JobRev';
+      allowIndexing = false;
+    } else {
+      switch (currentRoute) {
+        case 'home':
+          title = 'Home | JobRev';
+          break;
+        case 'applications':
+          title = 'Applications | JobRev';
+          break;
+        case 'add':
+          title = 'Add application | JobRev';
+          break;
+        case 'toolkit':
+          title = 'Toolkit | JobRev';
+          break;
+        case 'settings':
+          title = 'Settings | JobRev';
+          break;
+      }
+      allowIndexing = false;
+    }
+
+    document.title = title;
+
+    let robotsMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="robots"]'
+    );
+    if (!robotsMeta) {
+      robotsMeta = document.createElement('meta');
+      robotsMeta.name = 'robots';
+      document.head.appendChild(robotsMeta);
+    }
+    robotsMeta.content = allowIndexing ? 'index, follow' : 'noindex';
+  }, [
+    locationState,
+    status,
+    currentRoute,
+    selectedApplicationId,
+    detailCompanyName,
+  ]);
 
   const handleOpenLegal = useCallback(
     (doc: LegalDocument) => {
@@ -396,6 +464,7 @@ export default function App() {
               onBack={handleBackFromDetail}
               onDeleted={handleDeletedApplication}
               onDirtyChange={setDetailHasUnsavedChanges}
+              onCompanyNameChange={setDetailCompanyName}
             />
           ) : (
             <>

@@ -22,6 +22,7 @@ interface ApplicationDetailPageProps {
   onBack: () => void;
   onDeleted: () => void;
   onDirtyChange: (isDirty: boolean) => void;
+  onCompanyNameChange: (companyName: string) => void;
 }
 
 interface DraftFields {
@@ -129,6 +130,7 @@ export function ApplicationDetailPage({
   onBack,
   onDeleted,
   onDirtyChange,
+  onCompanyNameChange,
 }: ApplicationDetailPageProps) {
   const { user, recordActivity } = useFirebase();
 
@@ -237,13 +239,18 @@ export function ApplicationDetailPage({
   }, [user, applicationId]);
 
   useEffect(() => {
+    onCompanyNameChange(application?.companyName.trim() ?? '');
+  }, [application?.companyName, onCompanyNameChange]);
+
+  useEffect(() => {
     return () => {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
       onDirtyChange(false);
+      onCompanyNameChange('');
     };
-  }, [onDirtyChange]);
+  }, [onDirtyChange, onCompanyNameChange]);
 
   const isDirty = useMemo(() => {
     if (!application || !draft) return false;
