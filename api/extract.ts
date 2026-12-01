@@ -751,7 +751,6 @@ async function extractJobDetails(
     useThinkingConfig: boolean,
     timeoutMs: number
   ) => {
-    const controller = new AbortController();
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
       const requestPromise = ai.models.generateContent({
@@ -764,13 +763,11 @@ async function extractJobDetails(
             : {}),
           responseMimeType: 'application/json',
           responseSchema,
-          abortSignal: controller.signal,
         },
       });
 
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         timeoutId = setTimeout(() => {
-          controller.abort();
           reject(
             new ExtractionError(
               'SERVICE_UNAVAILABLE',
@@ -793,25 +790,17 @@ async function extractJobDetails(
     model: string;
     useThinkingConfig: boolean;
     delayBeforeMs: number;
-    maxDurationMs: number;
   }> = [
-    {
-      model: PRIMARY_GEMINI_MODEL,
-      useThinkingConfig: true,
-      delayBeforeMs: 0,
-      maxDurationMs: 8000,
-    },
+    { model: PRIMARY_GEMINI_MODEL, useThinkingConfig: true, delayBeforeMs: 0 },
     {
       model: FALLBACK_GEMINI_MODEL,
       useThinkingConfig: false,
       delayBeforeMs: 1000,
-      maxDurationMs: 7000,
     },
     {
       model: PRIMARY_GEMINI_MODEL,
       useThinkingConfig: true,
       delayBeforeMs: 2000,
-      maxDurationMs: 8000,
     },
   ];
 
@@ -840,11 +829,10 @@ async function extractJobDetails(
       );
     }
 
-    const remainingAfterDelay = deadlineAt - Date.now();
-    if (remainingAfterDelay <= 500) {
+    const attemptTimeoutMs = deadlineAt - Date.now();
+    if (attemptTimeoutMs <= 500) {
       break;
     }
-    const attemptTimeoutMs = Math.min(attempt.maxDurationMs, remainingAfterDelay);
 
     const useFallbackInstead = i === 2 && primaryModelRejected;
     const model = useFallbackInstead ? FALLBACK_GEMINI_MODEL : attempt.model;
@@ -870,10 +858,11 @@ async function extractJobDetails(
         primaryModelRejected = true;
       }
 
-      // Stop retrying on auth/permission errors or when the 20s total budget runs out.
+      // Stop retrying on auth/permission errors, timeout, or when time runs out.
       if (
         status === 401 ||
         status === 403 ||
+        err instanceof ExtractionError ||
         deadlineAt - Date.now() <= 1000
       ) {
         break;
