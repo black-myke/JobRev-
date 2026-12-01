@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { useFirebase } from '../contexts/FirebaseContext';
-import { createApplication, type JobType } from '../lib/firebase';
+import { auth, createApplication, type JobType } from '../lib/firebase';
 
 interface NewApplicationPageProps {
   onBack: () => void;
@@ -107,7 +107,8 @@ export function NewApplicationPage({
       return;
     }
 
-    if (!user) {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
       setExtractError(
         'Unable to extract details now, please fill the details in yourself.'
       );
@@ -118,23 +119,16 @@ export function NewApplicationPage({
     const controller = new AbortController();
     const fetchTimeoutId = window.setTimeout(() => controller.abort(), 30000);
     try {
-      const sendExtractRequest = async (forceRefresh: boolean) => {
-        const idToken = await user.getIdToken(forceRefresh);
-        return fetch('/api/extract', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({ jobDescription }),
-          signal: controller.signal,
-        });
-      };
-
-      let response = await sendExtractRequest(false);
-      if (response.status === 401) {
-        response = await sendExtractRequest(true);
-      }
+      const idToken = await currentUser.getIdToken();
+      const response = await fetch('/api/extract', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ jobDescription }),
+        signal: controller.signal,
+      });
 
       let payload: ExtractResponse = {};
       try {

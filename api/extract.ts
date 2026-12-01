@@ -19,6 +19,9 @@ const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RATE_LIMIT_COLLECTION = 'extractionRateLimits';
 const FRIENDLY_ERROR_MESSAGE =
   'Unable to extract details now, please fill the details in yourself.';
+const FALLBACK_FIREBASE_PROJECT_ID = 'meta-mechanism-kg33w';
+const FALLBACK_FIRESTORE_DATABASE_ID =
+  'ai-studio-jobrev-db679b8e-3cff-4aa4-a916-a8b1421b2421';
 
 export interface ApiRequest {
   method?: string;
@@ -48,11 +51,17 @@ type ExtractionErrorReason = 'SERVICE_UNAVAILABLE' | 'UNREADABLE_POSTING';
 
 class ExtractionError extends Error {
   readonly reason: ExtractionErrorReason;
+  readonly serviceReason?: string;
 
-  constructor(reason: ExtractionErrorReason, message: string) {
+  constructor(
+    reason: ExtractionErrorReason,
+    message: string,
+    serviceReason?: string
+  ) {
     super(message);
     this.name = 'ExtractionError';
     this.reason = reason;
+    this.serviceReason = serviceReason;
   }
 }
 
@@ -100,7 +109,10 @@ function loadFirebaseAppletConfig(): FirebaseAppletConfig | null {
     }
   }
 
-  return null;
+  return {
+    projectId: FALLBACK_FIREBASE_PROJECT_ID,
+    firestoreDatabaseId: FALLBACK_FIRESTORE_DATABASE_ID,
+  };
 }
 
 function parseServiceAccountFromEnv():
@@ -664,7 +676,8 @@ async function extractJobDetails(
     console.error('extract gemini error: GEMINI_API_KEY is missing or empty.');
     throw new ExtractionError(
       'SERVICE_UNAVAILABLE',
-      'Missing Gemini configuration.'
+      'Missing Gemini configuration.',
+      'MISSING_API_KEY'
     );
   }
 
@@ -877,9 +890,16 @@ async function extractJobDetails(
       .trim()
       .slice(0, 240);
     console.error(`extract gemini failed (${lastStatus}): ${safeMessage}`);
+    const serviceReason =
+      lastStatus === 'timeout'
+        ? 'GEMINI_TIMEOUT'
+        : typeof lastStatus === 'number'
+          ? `GEMINI_${lastStatus}`
+          : 'GEMINI_ERROR';
     throw new ExtractionError(
       'SERVICE_UNAVAILABLE',
-      'Gemini extraction service is currently unavailable.'
+      'Gemini extraction service is currently unavailable.',
+      serviceReason
     );
   }
 
@@ -1054,7 +1074,35 @@ export default async function handler(
           : 'unknown';
       const message = err instanceof Error ? err.message : String(err);
       console.error('extract auth error:', code, message);
-      res.status(401).json({ error: 'Invalid or expired sign-in token.' });
+      const lower = message.toLowerCase();
+      let authReason = 'AUTH_ERROR';
+      if (lower.includes('incorrect "aud"') || lower.includes('incorrect "iss"')) {
+        authReason = 'PROJECT_MISMATCH';
+      } else if (code === 'auth/id-token-expired' || lower.includes('expired')) {
+        authReason = 'TOKEN_EXPIRED';
+      } else if (
+        lower.includes('public keys') ||
+        lower.includes('enotfound') ||
+        lower.includes('econnrefused') ||
+        lower.includes('network')
+      ) {
+        authReason = 'PUBLIC_KEY_FETCH_FAILED';
+      } else if (code === 'auth/invalid-credential') {
+        authReason = 'INVALID_CREDENTIAL';
+      } else if (
+        lower.includes('invalid signature') ||
+        lower.includes('"kid" claim')
+      ) {
+        authReason = 'INVALID_SIGNATURE';
+      } else if (lower.includes('decoding')) {
+        authReason = 'MALFORMED_TOKEN';
+      }
+      const safeAuthCode = /^auth\/[a-z0-9-]+$/.test(code) ? code : undefined;
+      res.status(401).json({
+        error: 'Invalid or expired sign-in token.',
+        authReason,
+        ...(safeAuthCode ? { authCode: safeAuthCode } : {}),
+      });
       return;
     }
 
@@ -1107,9 +1155,14 @@ export default async function handler(
       }
 
       await reservation.release();
+      const serviceReason =
+        err instanceof ExtractionError && err.serviceReason
+          ? err.serviceReason
+          : 'GEMINI_ERROR';
       res.status(503).json({
         code: 'SERVICE_UNAVAILABLE',
         error: FRIENDLY_ERROR_MESSAGE,
+        serviceReason,
       });
     }
   } catch (error) {
