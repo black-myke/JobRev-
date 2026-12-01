@@ -71,9 +71,224 @@ interface FirebaseAppletConfig {
 }
 
 interface AdminRuntime {
-  app: FirebaseAdminApp;
+  projectId: string;
+  app: FirebaseAdminApp | null;
   firestoreDatabaseId: string;
   hasServiceAccount: boolean;
+}
+
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+class TokenVerificationError extends Error {
+  readonly authReason: string;
+
+  constructor(authReason: string, message: string) {
+    super(message);
+    this.name = 'TokenVerificationError';
+    this.authReason = authReason;
+  }
+}
+
+let cachedGoogleCerts: Record<string, string> | null = null;
+let cachedGoogleCertsExpiresAt = 0;
+let lastCertFetchAt = 0;
+
+function parseMaxAgeSeconds(cacheControl: string | null): number {
+  if (!cacheControl) return 3600;
+  const match = /max-age=(\d+)/i.exec(cacheControl);
+  if (!match) return 3600;
+  const parsed = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(parsed) || parsed < 60) return 60;
+  return Math.min(parsed, 6 * 3600);
+}
+
+async function fetchGooglePublicCerts(
+  forceRefresh = false
+): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedGoogleCerts && now < cachedGoogleCertsExpiresAt) {
+    return cachedGoogleCerts;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, {
+      method: 'GET',
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new TokenVerificationError(
+      'PUBLIC_KEY_FETCH_FAILED',
+      `Unable to fetch Google public keys: ${msg}`
+    );
+  }
+
+  if (!response.ok) {
+    throw new TokenVerificationError(
+      'PUBLIC_KEY_FETCH_FAILED',
+      `Google public key endpoint returned HTTP ${response.status}.`
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = await response.json();
+  } catch {
+    throw new TokenVerificationError(
+      'PUBLIC_KEY_FETCH_FAILED',
+      'Google public key endpoint returned invalid JSON.'
+    );
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new TokenVerificationError(
+      'PUBLIC_KEY_FETCH_FAILED',
+      'Google public key response was not an object.'
+    );
+  }
+
+  const certs: Record<string, string> = {};
+  for (const [kid, pem] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof pem === 'string' && pem.includes('BEGIN CERTIFICATE')) {
+      certs[kid] = pem;
+    }
+  }
+
+  if (Object.keys(certs).length === 0) {
+    throw new TokenVerificationError(
+      'PUBLIC_KEY_FETCH_FAILED',
+      'No valid Google public certificates found.'
+    );
+  }
+
+  const maxAgeSec = parseMaxAgeSeconds(response.headers.get('cache-control'));
+  cachedGoogleCerts = certs;
+  cachedGoogleCertsExpiresAt = now + maxAgeSec * 1000;
+  lastCertFetchAt = now;
+  return certs;
+}
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> {
+  const decoded = Buffer.from(segment, 'base64url').toString('utf8');
+  const parsed: unknown = JSON.parse(decoded);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('JWT segment is not a JSON object.');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string,
+  expectedProjectId: string
+): Promise<{ uid: string }> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new TokenVerificationError(
+      'MALFORMED_TOKEN',
+      'Token does not have three JWT segments.'
+    );
+  }
+
+  const [headerB64, payloadB64, signatureB64] = parts;
+
+  let header: Record<string, unknown>;
+  let payload: Record<string, unknown>;
+  try {
+    header = decodeBase64UrlJson(headerB64);
+    payload = decodeBase64UrlJson(payloadB64);
+  } catch {
+    throw new TokenVerificationError(
+      'MALFORMED_TOKEN',
+      'Unable to decode JWT header or payload.'
+    );
+  }
+
+  if (header.alg !== 'RS256') {
+    throw new TokenVerificationError(
+      'INVALID_ALGORITHM',
+      `Unexpected JWT algorithm: ${String(header.alg ?? 'none')}.`
+    );
+  }
+
+  const kid = typeof header.kid === 'string' ? header.kid : '';
+  if (!kid) {
+    throw new TokenVerificationError('MISSING_KID', 'JWT header is missing kid.');
+  }
+
+  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
+  if (payload.aud !== expectedProjectId || payload.iss !== expectedIssuer) {
+    throw new TokenVerificationError(
+      'PROJECT_MISMATCH',
+      `Token project mismatch (expected ${expectedProjectId}).`
+    );
+  }
+
+  const sub = typeof payload.sub === 'string' ? payload.sub : '';
+  if (!sub || sub.length > 128) {
+    throw new TokenVerificationError(
+      'MISSING_SUBJECT',
+      'JWT payload has an invalid sub claim.'
+    );
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new TokenVerificationError('TOKEN_EXPIRED', 'Firebase ID token has expired.');
+  }
+
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new TokenVerificationError(
+      'INVALID_ISSUED_AT',
+      'Firebase ID token iat claim is invalid.'
+    );
+  }
+
+  if (
+    typeof payload.auth_time === 'number' &&
+    payload.auth_time > nowSec + 300
+  ) {
+    throw new TokenVerificationError(
+      'INVALID_ISSUED_AT',
+      'Firebase ID token auth_time claim is in the future.'
+    );
+  }
+
+  let certs = await fetchGooglePublicCerts(false);
+  let certPem = certs[kid];
+  if (!certPem && Date.now() - lastCertFetchAt > 10_000) {
+    certs = await fetchGooglePublicCerts(true);
+    certPem = certs[kid];
+  }
+
+  if (!certPem) {
+    throw new TokenVerificationError(
+      'UNKNOWN_KID',
+      'No matching Google public certificate for token kid.'
+    );
+  }
+
+  let signatureValid = false;
+  try {
+    signatureValid = crypto.verify(
+      'RSA-SHA256',
+      Buffer.from(`${headerB64}.${payloadB64}`, 'utf8'),
+      certPem,
+      Buffer.from(signatureB64, 'base64url')
+    );
+  } catch {
+    signatureValid = false;
+  }
+
+  if (!signatureValid) {
+    throw new TokenVerificationError(
+      'INVALID_SIGNATURE',
+      'Firebase ID token signature verification failed.'
+    );
+  }
+
+  return { uid: sub };
 }
 
 let cachedAdminRuntime: AdminRuntime | null = null;
@@ -231,39 +446,38 @@ async function getAdminRuntime(): Promise<AdminRuntime> {
   const firestoreDatabaseId =
     appletConfig?.firestoreDatabaseId || '(default)';
 
-  const { cert, getApp, getApps, initializeApp } = await import(
-    'firebase-admin/app'
-  );
-
-  let app: FirebaseAdminApp;
+  let app: FirebaseAdminApp | null = null;
   let hasServiceAccount = false;
 
-  const existingApps = getApps();
-  if (existingApps.length > 0) {
-    app = getApp();
-    hasServiceAccount = serviceAccount !== null;
-  } else if (serviceAccount) {
+  if (serviceAccount) {
     try {
-      app = initializeApp({
-        credential: cert(serviceAccount),
-        projectId,
-      });
-      hasServiceAccount = true;
+      const { cert, getApp, getApps, initializeApp } = await import(
+        'firebase-admin/app'
+      );
+      const existingApps = getApps();
+      if (existingApps.length > 0) {
+        app = getApp();
+        hasServiceAccount = true;
+      } else {
+        app = initializeApp({
+          credential: cert(serviceAccount),
+          projectId,
+        });
+        hasServiceAccount = true;
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(
         'Firebase service account initialization failed; using in-memory daily limit:',
         msg
       );
-      app = initializeApp({ projectId });
+      app = null;
       hasServiceAccount = false;
     }
-  } else {
-    app = initializeApp({ projectId });
-    hasServiceAccount = false;
   }
 
   cachedAdminRuntime = {
+    projectId,
     app,
     firestoreDatabaseId,
     hasServiceAccount,
@@ -387,7 +601,7 @@ async function reserveExtractionSlot(
 ): Promise<RateLimitReservation> {
   const todayKey = getUtcTodayString();
 
-  if (!runtime.hasServiceAccount) {
+  if (!runtime.hasServiceAccount || !runtime.app) {
     return reserveLocalSlot(uid, todayKey);
   }
 
@@ -1064,44 +1278,16 @@ export default async function handler(
 
     let uid: string;
     try {
-      const { getAuth } = await import('firebase-admin/auth');
-      const decoded = await getAuth(runtime.app).verifyIdToken(idToken);
+      const decoded = await verifyFirebaseIdToken(idToken, runtime.projectId);
       uid = decoded.uid;
     } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : 'unknown';
+      const authReason =
+        err instanceof TokenVerificationError ? err.authReason : 'AUTH_ERROR';
       const message = err instanceof Error ? err.message : String(err);
-      console.error('extract auth error:', code, message);
-      const lower = message.toLowerCase();
-      let authReason = 'AUTH_ERROR';
-      if (lower.includes('incorrect "aud"') || lower.includes('incorrect "iss"')) {
-        authReason = 'PROJECT_MISMATCH';
-      } else if (code === 'auth/id-token-expired' || lower.includes('expired')) {
-        authReason = 'TOKEN_EXPIRED';
-      } else if (
-        lower.includes('public keys') ||
-        lower.includes('enotfound') ||
-        lower.includes('econnrefused') ||
-        lower.includes('network')
-      ) {
-        authReason = 'PUBLIC_KEY_FETCH_FAILED';
-      } else if (code === 'auth/invalid-credential') {
-        authReason = 'INVALID_CREDENTIAL';
-      } else if (
-        lower.includes('invalid signature') ||
-        lower.includes('"kid" claim')
-      ) {
-        authReason = 'INVALID_SIGNATURE';
-      } else if (lower.includes('decoding')) {
-        authReason = 'MALFORMED_TOKEN';
-      }
-      const safeAuthCode = /^auth\/[a-z0-9-]+$/.test(code) ? code : undefined;
+      console.error('extract auth error:', authReason, message);
       res.status(401).json({
         error: 'Invalid or expired sign-in token.',
         authReason,
-        ...(safeAuthCode ? { authCode: safeAuthCode } : {}),
       });
       return;
     }
