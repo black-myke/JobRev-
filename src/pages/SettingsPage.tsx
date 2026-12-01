@@ -3,10 +3,14 @@ import { FirebaseError } from 'firebase/app';
 import type { LegalDocument } from '../components/ConsentCheckbox';
 import { PageHeader } from '../components/PageHeader';
 import { useFirebase } from '../contexts/FirebaseContext';
-import { downloadApplicationsCsv } from '../lib/exportCsv';
+import {
+  downloadApplicationsCsv,
+  downloadSavedLinksCsv,
+} from '../lib/exportCsv';
 import {
   deleteUserAccountDataAndAuth,
   getAllUserApplications,
+  getAllUserSavedLinks,
   reauthenticateWithGooglePopup,
   reauthenticateWithPassword,
 } from '../lib/firebase';
@@ -100,19 +104,27 @@ export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
     setExportNotice(null);
     setExportError(null);
     try {
-      const applications = await getAllUserApplications(user.uid);
+      const [applications, savedLinks] = await Promise.all([
+        getAllUserApplications(user.uid),
+        getAllUserSavedLinks(user.uid),
+      ]);
       downloadApplicationsCsv(applications);
+      window.setTimeout(() => {
+        downloadSavedLinksCsv(savedLinks);
+      }, 250);
       recordActivity();
-      if (applications.length === 0) {
+      if (applications.length === 0 && savedLinks.length === 0) {
         setExportNotice(
-          'Nothing to export yet, so the file has headers only.'
+          'Nothing to export yet, so the files have headers only.'
         );
       } else {
-        setExportNotice('Your file is ready.');
+        setExportNotice(
+          'Your files are ready (applications and saved links).'
+        );
       }
     } catch {
       setExportError(
-        "We couldn't prepare your file just now. Please try again."
+        "We couldn't prepare your files just now. Please try again."
       );
     } finally {
       setExporting(false);
@@ -371,8 +383,8 @@ export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
             Delete my account
           </button>
           <p className="mt-2.5 text-xs leading-relaxed text-muted max-w-prose">
-            Permanently removes your login and every saved application, note,
-            and job description. It cannot be undone.
+            Permanently removes your login and every saved application, saved
+            link, note, and job description. It cannot be undone.
           </p>
         </section>
       </div>
@@ -528,7 +540,8 @@ export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
                 </h2>
                 <p className="mt-2.5 text-sm text-ink/85 leading-relaxed">
                   This permanently removes your login and every saved
-                  application, note, and job description. It cannot be undone.
+                  application, saved link, note, and job description. It cannot
+                  be undone.
                 </p>
 
                 {deletingAccount && (

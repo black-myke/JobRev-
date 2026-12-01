@@ -195,6 +195,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSavedLink(data, userId) {
+      return data.keys().hasAll(['userId','title','url','note','createdAt','updatedAt'])
+        && data.keys().hasOnly(['userId','title','url','note','createdAt','updatedAt'])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.url is string && data.url.size() >= 8 && data.url.size() <= 500
+        && (data.url.matches('^https://.*') || data.url.matches('^http://.*'))
+        && data.note is string && data.note.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Master Gate: verify parent user record exists with recorded consent.
     function hasParentUserProfile(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
@@ -306,6 +319,47 @@ service cloud.firestore {
           && existing().userId == request.auth.uid
           && hasParentUserProfile(userId);
       }
+
+      match /savedLinks/{linkId} {
+        allow get, list: if isSignedIn()
+          && isValidId(userId)
+          && request.auth.uid == userId
+          && hasParentUserProfile(userId);
+
+        allow create: if isEligibleWriter()
+          && isValidId(userId)
+          && isValidId(linkId)
+          && request.auth.uid == userId
+          && isValidSavedLink(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUserProfile(userId);
+
+        allow update: if isEligibleWriter()
+          && isValidId(userId)
+          && request.auth.uid == userId
+          && isValidSavedLink(incoming(), userId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasParentUserProfile(userId);
+
+        allow delete: if isEligibleWriter()
+          && isValidId(userId)
+          && request.auth.uid == userId;
+      }
+    }
+
+    match /feedback/{feedbackId} {
+      allow create: if isEligibleWriter()
+        && isValidId(feedbackId)
+        && hasParentUserProfile(request.auth.uid)
+        && incoming().keys().hasAll(['rating','message','createdAt'])
+        && incoming().keys().hasOnly(['rating','message','createdAt'])
+        && incoming().rating is int
+        && incoming().rating >= 1 && incoming().rating <= 5
+        && incoming().message is string && incoming().message.size() <= 2000
+        && incoming().createdAt == request.time;
+      allow read, update, delete: if false;
     }
   }
 }

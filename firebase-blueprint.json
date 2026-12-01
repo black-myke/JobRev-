@@ -190,6 +190,82 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SavedLink": {
+      "title": "SavedLink",
+      "description": "A job site or posting link saved by a user to review later.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching the parent user document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "User-provided title for the saved link.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "url": {
+          "type": "string",
+          "description": "HTTP or HTTPS URL of the saved job site or posting.",
+          "minLength": 8,
+          "maxLength": 500,
+          "pattern": "^https?://.*"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note about the saved link.",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the link was saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the link was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "url",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Feedback": {
+      "title": "Feedback",
+      "description": "Anonymous in-app product rating and optional message submitted by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "rating": {
+          "type": "integer",
+          "description": "Star rating from 1 to 5."
+        },
+        "message": {
+          "type": "string",
+          "description": "Optional improvement suggestion up to 2000 characters.",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the feedback was submitted."
+        }
+      },
+      "required": [
+        "rating",
+        "message",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -200,6 +276,14 @@
     "/users/{userId}/applications/{applicationId}": {
       "schema": { "$ref": "#/entities/Application" },
       "description": "Private job application ledger entries scoped beneath the owning user."
+    },
+    "/users/{userId}/savedLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/SavedLink" },
+      "description": "Private saved links scoped beneath the owning user."
+    },
+    "/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/Feedback" },
+      "description": "Write-only anonymous user feedback entries containing only rating, message, and timestamp."
     }
   }
 }

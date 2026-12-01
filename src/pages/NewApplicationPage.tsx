@@ -6,6 +6,7 @@ import { createApplication, type JobType } from '../lib/firebase';
 interface NewApplicationPageProps {
   onBack: () => void;
   onSaved: () => void;
+  initialApplicationLink?: string;
 }
 
 interface ExtractResponse {
@@ -41,6 +42,7 @@ function getLocalTodayDateString(): string {
 export function NewApplicationPage({
   onBack,
   onSaved,
+  initialApplicationLink = '',
 }: NewApplicationPageProps) {
   const { user, recordActivity } = useFirebase();
 
@@ -64,7 +66,9 @@ export function NewApplicationPage({
   const [jobType, setJobType] = useState<JobType>('');
   const [deadline, setDeadline] = useState('');
   const [editingDeadline, setEditingDeadline] = useState(false);
-  const [applicationLink, setApplicationLink] = useState('');
+  const [applicationLink, setApplicationLink] = useState(() =>
+    initialApplicationLink.trim().slice(0, 300)
+  );
 
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

@@ -736,14 +736,246 @@ export async function reauthenticateWithGooglePopup(
   await reauthenticateWithPopup(user, googleProvider);
 }
 
+export const MAX_SAVED_LINKS = 200;
+
+export interface SavedLinkRecord {
+  id: string;
+  userId: string;
+  title: string;
+  url: string;
+  note: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface NewSavedLinkInput {
+  title: string;
+  url: string;
+  note: string;
+}
+
+export function isSafeHttpUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length < 8 || trimmed.length > 500) {
+    return false;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeHttpUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('HTTP://')) {
+    return `http://${trimmed.slice(7)}`;
+  }
+  if (trimmed.startsWith('HTTPS://')) {
+    return `https://${trimmed.slice(8)}`;
+  }
+  return trimmed.replace(/^http:\/\//i, 'http://').replace(/^https:\/\//i, 'https://');
+}
+
+function parseSavedLinkDoc(
+  id: string,
+  data: Record<string, unknown>,
+  fallbackUid: string
+): SavedLinkRecord {
+  return {
+    id,
+    userId: typeof data.userId === 'string' ? data.userId : fallbackUid,
+    title: typeof data.title === 'string' ? data.title : '',
+    url: typeof data.url === 'string' ? data.url : '',
+    note: typeof data.note === 'string' ? data.note : '',
+    createdAt: data.createdAt instanceof Timestamp ? data.createdAt : null,
+    updatedAt: data.updatedAt instanceof Timestamp ? data.updatedAt : null,
+  };
+}
+
+export function subscribeToSavedLinks(
+  uid: string,
+  onData: (links: SavedLinkRecord[]) => void,
+  onError: (error: unknown) => void
+): () => void {
+  const path = `users/${uid}/savedLinks`;
+  const colRef = collection(db, 'users', uid, 'savedLinks');
+
+  return onSnapshot(
+    colRef,
+    (snapshot) => {
+      const items = snapshot.docs.map((docSnap) =>
+        parseSavedLinkDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          uid
+        )
+      );
+      items.sort((a, b) => {
+        const aMs = a.createdAt ? a.createdAt.toMillis() : Date.now();
+        const bMs = b.createdAt ? b.createdAt.toMillis() : Date.now();
+        return bMs - aMs;
+      });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function getAllUserSavedLinks(
+  uid: string
+): Promise<SavedLinkRecord[]> {
+  const path = `users/${uid}/savedLinks`;
+  try {
+    const snapshot = await getDocs(collection(db, 'users', uid, 'savedLinks'));
+    const items = snapshot.docs.map((docSnap) =>
+      parseSavedLinkDoc(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>,
+        uid
+      )
+    );
+    items.sort((a, b) => {
+      const aMs = a.createdAt ? a.createdAt.toMillis() : 0;
+      const bMs = b.createdAt ? b.createdAt.toMillis() : 0;
+      return bMs - aMs;
+    });
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createSavedLink(
+  uid: string,
+  input: NewSavedLinkInput
+): Promise<string> {
+  const path = `users/${uid}/savedLinks`;
+  const title = input.title.trim().slice(0, 200);
+  const url = normalizeHttpUrl(input.url);
+  const note = input.note.trim().slice(0, 1000);
+
+  if (title.length < 1) {
+    throw new Error('Title is required.');
+  }
+  if (!isSafeHttpUrl(url)) {
+    throw new Error('Invalid link URL.');
+  }
+
+  try {
+    const docRef = await addDoc(collection(db, 'users', uid, 'savedLinks'), {
+      userId: uid,
+      title,
+      url,
+      note,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSavedLink(
+  uid: string,
+  existingLink: SavedLinkRecord,
+  input: NewSavedLinkInput
+): Promise<void> {
+  const path = `users/${uid}/savedLinks/${existingLink.id}`;
+  const docRef = doc(db, 'users', uid, 'savedLinks', existingLink.id);
+
+  const title = input.title.trim().slice(0, 200);
+  const url = normalizeHttpUrl(input.url);
+  const note = input.note.trim().slice(0, 1000);
+
+  if (title.length < 1) {
+    throw new Error('Title is required.');
+  }
+  if (!isSafeHttpUrl(url)) {
+    throw new Error('Invalid link URL.');
+  }
+
+  try {
+    if (existingLink.createdAt instanceof Timestamp) {
+      await setDoc(docRef, {
+        userId: existingLink.userId,
+        title,
+        url,
+        note,
+        createdAt: existingLink.createdAt,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(docRef, {
+        title,
+        url,
+        note,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSavedLink(
+  uid: string,
+  linkId: string
+): Promise<void> {
+  const path = `users/${uid}/savedLinks/${linkId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'savedLinks', linkId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function submitFeedback(
+  rating: number,
+  message: string
+): Promise<void> {
+  const path = 'feedback';
+  const cleanRating = Math.round(rating);
+  if (!Number.isInteger(cleanRating) || cleanRating < 1 || cleanRating > 5) {
+    throw new Error('Rating must be between 1 and 5.');
+  }
+  const cleanMessage = message.trim().slice(0, 2000);
+
+  try {
+    // Intentionally stores ONLY rating, message, and createdAt (no email, name, or userId).
+    await addDoc(collection(db, 'feedback'), {
+      rating: cleanRating,
+      message: cleanMessage,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export async function deleteUserAccountDataAndAuth(user: User): Promise<void> {
   const uid = user.uid;
   const userDocRef = doc(db, 'users', uid);
   const userPath = `users/${uid}`;
+  const savedLinksPath = `users/${uid}/savedLinks`;
   const appsPath = `users/${uid}/applications`;
 
   // Check whether the user record still exists. If a previous attempt already
-  // deleted all applications and the user record before failing on Auth delete,
+  // deleted all subcollections and the user record before failing on Auth delete,
   // skipping directly to deleteUser(user) keeps retrying safe and rule-compliant.
   let userDocExists = false;
   try {
@@ -754,7 +986,26 @@ export async function deleteUserAccountDataAndAuth(user: User): Promise<void> {
   }
 
   if (userDocExists) {
-    // (a) Delete every document in users/{userId}/applications in batches <= 400
+    const batchLimit = 400;
+
+    // (a) Delete every document in users/{userId}/savedLinks first
+    try {
+      const linksSnapshot = await getDocs(
+        collection(db, 'users', uid, 'savedLinks')
+      );
+      const linkDocs = linksSnapshot.docs;
+      for (let i = 0; i < linkDocs.length; i += batchLimit) {
+        const batch = writeBatch(db);
+        for (const docSnap of linkDocs.slice(i, i + batchLimit)) {
+          batch.delete(docSnap.ref);
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, savedLinksPath);
+    }
+
+    // (b) Delete every document in users/{userId}/applications
     try {
       const q = query(
         collection(db, 'users', uid, 'applications'),
@@ -762,7 +1013,6 @@ export async function deleteUserAccountDataAndAuth(user: User): Promise<void> {
       );
       const snapshot = await getDocs(q);
       const docs = snapshot.docs;
-      const batchLimit = 400;
       for (let i = 0; i < docs.length; i += batchLimit) {
         const batch = writeBatch(db);
         for (const docSnap of docs.slice(i, i + batchLimit)) {
@@ -774,7 +1024,7 @@ export async function deleteUserAccountDataAndAuth(user: User): Promise<void> {
       handleFirestoreError(error, OperationType.DELETE, appsPath);
     }
 
-    // (b) Delete the user record users/{userId}
+    // (c) Delete the user record users/{userId}
     try {
       await deleteDoc(userDocRef);
     } catch (error) {
@@ -782,7 +1032,8 @@ export async function deleteUserAccountDataAndAuth(user: User): Promise<void> {
     }
   }
 
-  // (c) Delete the Firebase Authentication login (never sign out on failure)
+  // (d) Delete the Firebase Authentication login (never sign out on failure;
+  // feedback documents are anonymous and intentionally not deleted).
   await deleteUser(user);
 }
 

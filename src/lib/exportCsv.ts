@@ -2,7 +2,7 @@ import {
   formatLocalDateToYmd,
   getLocalTodayDateString,
 } from './dateUtils';
-import type { ApplicationRecord } from './firebase';
+import type { ApplicationRecord, SavedLinkRecord } from './firebase';
 
 const CSV_HEADERS = [
   'Company',
@@ -23,6 +23,13 @@ const CSV_HEADERS = [
   'Status history',
   'Job description',
   'Date created',
+] as const;
+
+const SAVED_LINKS_CSV_HEADERS = [
+  'Title',
+  'Link',
+  'Note',
+  'Date saved',
 ] as const;
 
 const FORMULA_START_RE = /^[=+\-@]/;
@@ -50,6 +57,25 @@ function formatCreatedDate(app: ApplicationRecord): string {
     return formatLocalDateToYmd(firstHist.toDate());
   }
   return '';
+}
+
+function triggerCsvDownload(csvContent: string, filename: string): void {
+  const blob = new Blob([`\uFEFF${csvContent}`], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }
 
 export function buildApplicationsCsv(
@@ -91,25 +117,40 @@ export function buildApplicationsCsv(
   return rows.join('\r\n');
 }
 
+export function buildSavedLinksCsv(savedLinks: SavedLinkRecord[]): string {
+  const sorted = [...savedLinks].sort((a, b) => {
+    const aMs = a.createdAt ? a.createdAt.toMillis() : 0;
+    const bMs = b.createdAt ? b.createdAt.toMillis() : 0;
+    return bMs - aMs;
+  });
+
+  const rows: string[] = [SAVED_LINKS_CSV_HEADERS.map(escapeCsvCell).join(',')];
+
+  for (const item of sorted) {
+    const dateSaved = item.createdAt
+      ? formatLocalDateToYmd(item.createdAt.toDate())
+      : '';
+    const cells: string[] = [item.title, item.url, item.note, dateSaved];
+    rows.push(cells.map(escapeCsvCell).join(','));
+  }
+
+  return rows.join('\r\n');
+}
+
 export function downloadApplicationsCsv(
   applications: ApplicationRecord[]
 ): void {
   const csvContent = buildApplicationsCsv(applications);
-  const blob = new Blob([`\uFEFF${csvContent}`], {
-    type: 'text/csv;charset=utf-8;',
-  });
-  const url = URL.createObjectURL(blob);
-  const filename = `jobrev-export-${getLocalTodayDateString()}.csv`;
+  triggerCsvDownload(
+    csvContent,
+    `jobrev-export-${getLocalTodayDateString()}.csv`
+  );
+}
 
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-
-  window.setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 1000);
+export function downloadSavedLinksCsv(savedLinks: SavedLinkRecord[]): void {
+  const csvContent = buildSavedLinksCsv(savedLinks);
+  triggerCsvDownload(
+    csvContent,
+    `jobrev-saved-links-${getLocalTodayDateString()}.csv`
+  );
 }

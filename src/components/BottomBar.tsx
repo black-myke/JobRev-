@@ -1,3 +1,4 @@
+import { FileText, Settings, Wrench } from 'lucide-react';
 import type { AppRoute, PrimaryRoute } from '../types';
 
 interface BottomBarProps {
@@ -9,7 +10,7 @@ interface BottomBarProps {
 export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProps) {
   const tabClass = (route: PrimaryRoute) => {
     const isActive = currentRoute === route;
-    return `relative flex items-center justify-center min-h-[56px] px-1 text-[13px] transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-terracotta ${
+    return `relative flex flex-col items-center justify-center gap-1 min-h-[56px] px-0.5 text-[11px] leading-none tracking-[-0.01em] transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-terracotta ${
       isActive ? 'text-terracotta font-medium' : 'text-muted hover:text-ink'
     }`;
   };
@@ -19,17 +20,17 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
       aria-label="Mobile navigation"
       className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-paper-light border-t border-rule pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_72px_minmax(0,1fr)] items-stretch h-16 max-w-lg mx-auto">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_64px_minmax(0,1fr)_minmax(0,1fr)] items-stretch h-16 max-w-lg mx-auto">
         <button
           type="button"
           onClick={() => onNavigate('home')}
           aria-current={currentRoute === 'home' ? 'page' : undefined}
-          className={`${tabClass('home')} gap-1.5`}
+          className={tabClass('home')}
         >
           {currentRoute === 'home' && (
             <span
               aria-hidden="true"
-              className="absolute top-0 inset-x-4 h-[2px] bg-terracotta"
+              className="absolute top-0 inset-x-3 h-[2px] bg-terracotta"
             />
           )}
           <img
@@ -38,7 +39,7 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
             aria-hidden="true"
             width={769}
             height={1104}
-            className="h-5 w-auto block shrink-0"
+            className="h-[18px] w-auto block shrink-0"
           />
           <span>Home</span>
         </button>
@@ -52,9 +53,10 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
           {currentRoute === 'applications' && (
             <span
               aria-hidden="true"
-              className="absolute top-0 inset-x-4 h-[2px] bg-terracotta"
+              className="absolute top-0 inset-x-3 h-[2px] bg-terracotta"
             />
           )}
+          <FileText size={17} strokeWidth={1.6} aria-hidden="true" />
           <span>Applications</span>
         </button>
 
@@ -89,6 +91,22 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
 
         <button
           type="button"
+          onClick={() => onNavigate('toolkit')}
+          aria-current={currentRoute === 'toolkit' ? 'page' : undefined}
+          className={tabClass('toolkit')}
+        >
+          {currentRoute === 'toolkit' && (
+            <span
+              aria-hidden="true"
+              className="absolute top-0 inset-x-3 h-[2px] bg-terracotta"
+            />
+          )}
+          <Wrench size={17} strokeWidth={1.6} aria-hidden="true" />
+          <span>Toolkit</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onNavigate('settings')}
           aria-current={currentRoute === 'settings' ? 'page' : undefined}
           className={tabClass('settings')}
@@ -96,9 +114,10 @@ export function BottomBar({ currentRoute, onNavigate, onOpenAdd }: BottomBarProp
           {currentRoute === 'settings' && (
             <span
               aria-hidden="true"
-              className="absolute top-0 inset-x-4 h-[2px] bg-terracotta"
+              className="absolute top-0 inset-x-3 h-[2px] bg-terracotta"
             />
           )}
+          <Settings size={17} strokeWidth={1.6} aria-hidden="true" />
           <span>Settings</span>
         </button>
       </div>

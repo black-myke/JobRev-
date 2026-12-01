@@ -13,6 +13,7 @@ import { NewApplicationPage } from './pages/NewApplicationPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SignInPage } from './pages/SignInPage';
+import { ToolkitPage } from './pages/ToolkitPage';
 import type { AppRoute, PrimaryRoute } from './types';
 
 type ParsedLocation =
@@ -43,6 +44,9 @@ function parseLocationPath(pathname: string): ParsedLocation {
   }
   if (lower === '/add') {
     return { kind: 'app', route: 'add', applicationId: null };
+  }
+  if (lower === '/toolkit') {
+    return { kind: 'app', route: 'toolkit', applicationId: null };
   }
   if (lower === '/settings') {
     return { kind: 'app', route: 'settings', applicationId: null };
@@ -78,6 +82,8 @@ function pathForRoute(route: AppRoute, applicationId?: string | null): string {
       return '/applications';
     case 'add':
       return '/add';
+    case 'toolkit':
+      return '/toolkit';
     case 'settings':
       return '/settings';
   }
@@ -100,6 +106,8 @@ export default function App() {
   const [applicationsNotice, setApplicationsNotice] = useState<string | null>(
     null
   );
+  const [prefillApplicationLink, setPrefillApplicationLink] = useState('');
+  const [addFormInstanceKey, setAddFormInstanceKey] = useState(0);
   const prevStatusRef = useRef(status);
 
   const currentRoute: AppRoute =
@@ -224,6 +232,8 @@ export default function App() {
       setDetailHasUnsavedChanges(false);
       setHomeNotice(null);
       setApplicationsNotice(null);
+      setPrefillApplicationLink('');
+      setAddFormInstanceKey((prev) => prev + 1);
       recordActivity();
       pushPath('/add', {
         jobrevInApp: true,
@@ -232,7 +242,24 @@ export default function App() {
     });
   };
 
+  const handleAddFromSavedLink = (url: string) => {
+    guardUnsavedDetail(() => {
+      setPreviousRoute('toolkit');
+      setDetailHasUnsavedChanges(false);
+      setHomeNotice(null);
+      setApplicationsNotice(null);
+      setPrefillApplicationLink(url);
+      setAddFormInstanceKey((prev) => prev + 1);
+      recordActivity();
+      pushPath('/add', {
+        jobrevInApp: true,
+        returnRoute: 'toolkit',
+      });
+    });
+  };
+
   const handleBackFromAdd = () => {
+    setPrefillApplicationLink('');
     recordActivity();
     const historyState = window.history.state as AppHistoryState | null;
     if (historyState?.jobrevInApp) {
@@ -243,6 +270,7 @@ export default function App() {
   };
 
   const handleSavedApplication = () => {
+    setPrefillApplicationLink('');
     setPreviousRoute('home');
     setDetailHasUnsavedChanges(false);
     setHomeNotice('Saved. Nice work.');
@@ -388,11 +416,16 @@ export default function App() {
                   onDismissConfirmation={() => setApplicationsNotice(null)}
                 />
               )}
+              {currentRoute === 'toolkit' && (
+                <ToolkitPage onAddAsApplication={handleAddFromSavedLink} />
+              )}
               {currentRoute === 'settings' && (
                 <SettingsPage onOpenLegal={handleOpenLegal} />
               )}
               {currentRoute === 'add' && (
                 <NewApplicationPage
+                  key={addFormInstanceKey}
+                  initialApplicationLink={prefillApplicationLink}
                   onBack={handleBackFromAdd}
                   onSaved={handleSavedApplication}
                 />
