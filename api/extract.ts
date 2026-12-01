@@ -1,33 +1,31 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import {
-  cert,
-  getApp,
-  getApps,
-  initializeApp,
-  type App as FirebaseAdminApp,
-  type ServiceAccount,
+import type {
+  App as FirebaseAdminApp,
+  ServiceAccount,
 } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
-export const DAILY_EXTRACTION_LIMIT = 30;
+console.log('extract function loaded');
+
+const DAILY_EXTRACTION_LIMIT = 30;
 const MAX_JOB_DESCRIPTION_LENGTH = 20000;
 const MAX_RAW_BODY_BYTES = 100 * 1024;
 const GEMINI_TIMEOUT_MS = 25000;
 const VALID_JOB_TYPES = new Set(['Remote', 'Hybrid', 'On-site']);
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RATE_LIMIT_COLLECTION = 'extractionRateLimits';
+const FRIENDLY_ERROR_MESSAGE =
+  'Unable to extract details now, please fill the details in yourself.';
 
 export interface ApiRequest {
   method?: string;
-  headers: Record<string, string | string[] | undefined>;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
 }
 
 export interface ApiResponse {
+  headersSent?: boolean;
   status(code: number): ApiResponse;
   json(body: unknown): unknown;
   setHeader(name: string, value: string): unknown;
@@ -69,109 +67,195 @@ interface AdminRuntime {
 
 let cachedAdminRuntime: AdminRuntime | null = null;
 
-function loadFirebaseAppletConfig(): FirebaseAppletConfig {
-  const candidates = [
-    new URL('../firebase-applet-config.json', import.meta.url),
+function loadFirebaseAppletConfig(): FirebaseAppletConfig | null {
+  const candidates: Array<string | URL> = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
   ];
+
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string') {
+      candidates.push(new URL('../firebase-applet-config.json', import.meta.url));
+    }
+  } catch {
+    // Ignore if import.meta.url is unavailable in the runtime format.
+  }
 
   for (const candidate of candidates) {
     try {
       const raw = fs.readFileSync(candidate, 'utf8');
-      const parsed = JSON.parse(raw) as FirebaseAppletConfig;
+      const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
       if (parsed.projectId && typeof parsed.projectId === 'string') {
-        return parsed;
+        return {
+          projectId: parsed.projectId,
+          firestoreDatabaseId:
+            typeof parsed.firestoreDatabaseId === 'string'
+              ? parsed.firestoreDatabaseId
+              : undefined,
+        };
       }
     } catch {
       // Try next candidate path.
     }
   }
 
-  throw new Error('Missing Firebase project configuration.');
+  return null;
 }
 
 function parseServiceAccountFromEnv():
   | (ServiceAccount & { project_id?: string })
   | null {
-  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (!raw) {
+  try {
+    const rawValue = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (typeof rawValue !== 'string' || rawValue.trim().length === 0) {
+      console.error(
+        'FIREBASE_SERVICE_ACCOUNT_JSON is missing or empty; using in-memory daily limit.'
+      );
+      return null;
+    }
+
+    const trimmed = rawValue.trim();
+    if (
+      (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+      (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    ) {
+      console.error(
+        'FIREBASE_SERVICE_ACCOUNT_JSON appears to be wrapped in extra quote marks; using in-memory daily limit.'
+      );
+      return null;
+    }
+
+    let parsedUnknown: unknown;
+    try {
+      parsedUnknown = JSON.parse(trimmed);
+    } catch {
+      console.error(
+        'FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON; using in-memory daily limit.'
+      );
+      return null;
+    }
+
+    if (
+      !parsedUnknown ||
+      typeof parsedUnknown !== 'object' ||
+      Array.isArray(parsedUnknown)
+    ) {
+      console.error(
+        'FIREBASE_SERVICE_ACCOUNT_JSON must be a JSON object; using in-memory daily limit.'
+      );
+      return null;
+    }
+
+    const parsed = parsedUnknown as Record<string, unknown>;
+    const projectId =
+      typeof parsed.project_id === 'string'
+        ? parsed.project_id
+        : typeof parsed.projectId === 'string'
+          ? parsed.projectId
+          : '';
+    const clientEmail =
+      typeof parsed.client_email === 'string'
+        ? parsed.client_email
+        : typeof parsed.clientEmail === 'string'
+          ? parsed.clientEmail
+          : '';
+    const rawPrivateKey =
+      typeof parsed.private_key === 'string'
+        ? parsed.private_key
+        : typeof parsed.privateKey === 'string'
+          ? parsed.privateKey
+          : '';
+
+    if (!projectId || !clientEmail || !rawPrivateKey) {
+      console.error(
+        'FIREBASE_SERVICE_ACCOUNT_JSON is missing required fields; using in-memory daily limit.'
+      );
+      return null;
+    }
+
+    return {
+      projectId,
+      project_id: projectId,
+      clientEmail,
+      privateKey: rawPrivateKey.replace(/\\n/g, '\n'),
+    };
+  } catch {
+    console.error(
+      'Unable to read FIREBASE_SERVICE_ACCOUNT_JSON; using in-memory daily limit.'
+    );
     return null;
   }
-
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
-  const projectId =
-    typeof parsed.project_id === 'string'
-      ? parsed.project_id
-      : typeof parsed.projectId === 'string'
-        ? parsed.projectId
-        : '';
-  const clientEmail =
-    typeof parsed.client_email === 'string'
-      ? parsed.client_email
-      : typeof parsed.clientEmail === 'string'
-        ? parsed.clientEmail
-        : '';
-  const rawPrivateKey =
-    typeof parsed.private_key === 'string'
-      ? parsed.private_key
-      : typeof parsed.privateKey === 'string'
-        ? parsed.privateKey
-        : '';
-
-  if (!projectId || !clientEmail || !rawPrivateKey) {
-    throw new Error('Incomplete Firebase service account configuration.');
-  }
-
-  return {
-    projectId,
-    project_id: projectId,
-    clientEmail,
-    privateKey: rawPrivateKey.replace(/\\n/g, '\n'),
-  };
 }
 
-function getAdminRuntime(): AdminRuntime {
+async function getAdminRuntime(): Promise<AdminRuntime> {
   if (cachedAdminRuntime) {
     return cachedAdminRuntime;
   }
 
   const appletConfig = loadFirebaseAppletConfig();
-  const firestoreDatabaseId =
-    appletConfig.firestoreDatabaseId || '(default)';
+  const serviceAccount = parseServiceAccountFromEnv();
 
-  let serviceAccount: (ServiceAccount & { project_id?: string }) | null = null;
-  try {
-    serviceAccount = parseServiceAccountFromEnv();
-  } catch {
-    serviceAccount = null;
+  const projectId =
+    serviceAccount?.projectId ||
+    appletConfig?.projectId ||
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    '';
+
+  if (!projectId) {
+    throw new Error('Missing Firebase project configuration.');
   }
 
+  const firestoreDatabaseId =
+    appletConfig?.firestoreDatabaseId || '(default)';
+
+  const { cert, getApp, getApps, initializeApp } = await import(
+    'firebase-admin/app'
+  );
+
+  let app: FirebaseAdminApp;
+  let hasServiceAccount = false;
+
   const existingApps = getApps();
-  const app =
-    existingApps.length > 0
-      ? getApp()
-      : serviceAccount
-        ? initializeApp({
-            credential: cert(serviceAccount),
-            projectId: serviceAccount.projectId || appletConfig.projectId,
-          })
-        : initializeApp({
-            projectId: appletConfig.projectId,
-          });
+  if (existingApps.length > 0) {
+    app = getApp();
+    hasServiceAccount = serviceAccount !== null;
+  } else if (serviceAccount) {
+    try {
+      app = initializeApp({
+        credential: cert(serviceAccount),
+        projectId,
+      });
+      hasServiceAccount = true;
+    } catch {
+      console.error(
+        'Firebase service account initialization failed; using in-memory daily limit.'
+      );
+      app = initializeApp({ projectId });
+      hasServiceAccount = false;
+    }
+  } else {
+    app = initializeApp({ projectId });
+    hasServiceAccount = false;
+  }
 
   cachedAdminRuntime = {
     app,
     firestoreDatabaseId,
-    hasServiceAccount: serviceAccount !== null,
+    hasServiceAccount,
   };
   return cachedAdminRuntime;
 }
 
 // --- Local / fallback rate-limit store (used in local dev or when no service account is configured) ---
-const LOCAL_DATA_DIR = path.resolve(process.cwd(), '.jobrev-server-data');
-const LOCAL_STORE_FILE = path.join(LOCAL_DATA_DIR, 'extraction-counts.json');
 type DailyCounts = Record<string, Record<string, number>>;
 let memoryStore: DailyCounts | null = null;
+
+function getLocalStorePaths(): { dataDir: string; storeFile: string } {
+  const dataDir = path.resolve(process.cwd(), '.jobrev-server-data');
+  return {
+    dataDir,
+    storeFile: path.join(dataDir, 'extraction-counts.json'),
+  };
+}
 
 function getUtcTodayString(): string {
   const now = new Date();
@@ -191,8 +275,9 @@ function loadLocalStore(): DailyCounts {
   }
 
   try {
-    if (fs.existsSync(LOCAL_STORE_FILE)) {
-      const raw = fs.readFileSync(LOCAL_STORE_FILE, 'utf8');
+    const { storeFile } = getLocalStorePaths();
+    if (fs.existsSync(storeFile)) {
+      const raw = fs.readFileSync(storeFile, 'utf8');
       const parsed: unknown = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         memoryStore = parsed as DailyCounts;
@@ -209,13 +294,14 @@ function loadLocalStore(): DailyCounts {
 
 function saveLocalStore(store: DailyCounts): void {
   try {
-    fs.mkdirSync(LOCAL_DATA_DIR, { recursive: true, mode: 0o700 });
-    const tempFile = `${LOCAL_STORE_FILE}.${process.pid}.tmp`;
+    const { dataDir, storeFile } = getLocalStorePaths();
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const tempFile = `${storeFile}.${process.pid}.tmp`;
     fs.writeFileSync(tempFile, JSON.stringify(store), {
       encoding: 'utf8',
       mode: 0o600,
     });
-    fs.renameSync(tempFile, LOCAL_STORE_FILE);
+    fs.renameSync(tempFile, storeFile);
   } catch {
     // On read-only serverless filesystems, keep in-memory enforcement active.
   }
@@ -283,6 +369,9 @@ async function reserveExtractionSlot(
   const docId = `${todayKey}_${userHash}`;
 
   try {
+    const { FieldValue, getFirestore } = await import(
+      'firebase-admin/firestore'
+    );
     const db = getFirestore(runtime.app, runtime.firestoreDatabaseId);
     const docRef = db.collection(RATE_LIMIT_COLLECTION).doc(docId);
 
@@ -346,7 +435,12 @@ async function reserveExtractionSlot(
         }
       },
     };
-  } catch {
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'unknown error';
+    console.error(
+      'Firestore daily limit failed; using in-memory daily limit:',
+      message
+    );
     return reserveLocalSlot(uid, todayKey);
   }
 }
@@ -419,7 +513,9 @@ function hasAnyUsefulDetail(details: ExtractedJobDetails): boolean {
   );
 }
 
-function createGenAIClient(): GoogleGenAI {
+async function extractJobDetails(
+  jobDescription: string
+): Promise<ExtractedJobDetails> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new ExtractionError(
@@ -427,7 +523,9 @@ function createGenAIClient(): GoogleGenAI {
       'Missing Gemini configuration.'
     );
   }
-  return new GoogleGenAI({
+
+  const { GoogleGenAI, ThinkingLevel, Type } = await import('@google/genai');
+  const ai = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -435,12 +533,7 @@ function createGenAIClient(): GoogleGenAI {
       },
     },
   });
-}
 
-async function extractJobDetails(
-  jobDescription: string
-): Promise<ExtractedJobDetails> {
-  const ai = createGenAIClient();
   const today = getUtcTodayString();
 
   const systemInstruction = [
@@ -577,9 +670,10 @@ async function extractJobDetails(
 }
 
 function getHeaderString(
-  headers: Record<string, string | string[] | undefined>,
+  headers: Record<string, string | string[] | undefined> | undefined,
   name: string
 ): string | undefined {
+  if (!headers) return undefined;
   const direct = headers[name] ?? headers[name.toLowerCase()];
   if (typeof direct === 'string') return direct;
   if (Array.isArray(direct) && typeof direct[0] === 'string') {
@@ -588,7 +682,14 @@ function getHeaderString(
   return undefined;
 }
 
-function parseRequestBody(rawBody: unknown): { jobDescription?: unknown } | null {
+function parseRequestBody(req: ApiRequest): { jobDescription?: unknown } | null {
+  let rawBody: unknown;
+  try {
+    rawBody = req.body;
+  } catch {
+    return null;
+  }
+
   if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)) {
     return rawBody as { jobDescription?: unknown };
   }
@@ -614,90 +715,101 @@ export default async function handler(
   req: ApiRequest,
   res: ApiResponse
 ): Promise<void> {
-  res.setHeader('Cache-Control', 'no-store');
-
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    res.status(405).json({ error: 'Method not allowed.' });
-    return;
-  }
-
-  const authHeader = getHeaderString(req.headers, 'authorization');
-  if (
-    typeof authHeader !== 'string' ||
-    !authHeader.startsWith('Bearer ') ||
-    authHeader.length <= 7
-  ) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
-  }
-
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
-  }
-
-  let runtime: AdminRuntime;
-  let uid: string;
   try {
-    runtime = getAdminRuntime();
-    const decoded = await getAuth(runtime.app).verifyIdToken(idToken);
-    uid = decoded.uid;
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired sign-in token.' });
-    return;
-  }
+    res.setHeader('Cache-Control', 'no-store');
 
-  const body = parseRequestBody(req.body);
-  if (!body || typeof body.jobDescription !== 'string') {
-    res.status(400).json({ error: 'Please paste a job description first.' });
-    return;
-  }
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
 
-  const jobDescription = body.jobDescription;
-  if (jobDescription.trim().length === 0) {
-    res.status(400).json({ error: 'Please paste a job description first.' });
-    return;
-  }
+    const authHeader = getHeaderString(req.headers, 'authorization');
+    if (
+      typeof authHeader !== 'string' ||
+      !authHeader.startsWith('Bearer ') ||
+      authHeader.length <= 7
+    ) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
 
-  if (jobDescription.length > MAX_JOB_DESCRIPTION_LENGTH) {
-    res.status(400).json({
-      code: 'TOO_LONG',
-      error: 'That posting is too long. Paste the main part of it.',
-    });
-    return;
-  }
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
 
-  const reservation = await reserveExtractionSlot(uid, runtime);
-  if (!reservation.allowed) {
-    res.status(429).json({
-      code: 'DAILY_LIMIT_REACHED',
-      error:
-        "You've used today's extractions. You can still fill the details in yourself.",
-    });
-    return;
-  }
+    const runtime = await getAdminRuntime();
 
-  try {
-    const details = await extractJobDetails(jobDescription);
-    res.status(200).json(details);
-  } catch (err) {
-    // Do not log job description or user details.
-    if (err instanceof ExtractionError && err.reason === 'UNREADABLE_POSTING') {
-      res.status(422).json({
-        code: 'UNREADABLE_POSTING',
-        error:
-          "Couldn't read that one. You can fill the details in yourself.",
+    let uid: string;
+    try {
+      const { getAuth } = await import('firebase-admin/auth');
+      const decoded = await getAuth(runtime.app).verifyIdToken(idToken);
+      uid = decoded.uid;
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired sign-in token.' });
+      return;
+    }
+
+    const body = parseRequestBody(req);
+    if (!body || typeof body.jobDescription !== 'string') {
+      res.status(400).json({ error: 'Please paste a job description first.' });
+      return;
+    }
+
+    const jobDescription = body.jobDescription;
+    if (jobDescription.trim().length === 0) {
+      res.status(400).json({ error: 'Please paste a job description first.' });
+      return;
+    }
+
+    if (jobDescription.length > MAX_JOB_DESCRIPTION_LENGTH) {
+      res.status(400).json({
+        code: 'TOO_LONG',
+        error: 'That posting is too long. Paste the main part of it.',
       });
       return;
     }
 
-    await reservation.release();
-    res.status(503).json({
-      code: 'SERVICE_UNAVAILABLE',
-      error:
-        'Unable to extract details now, please fill the details in yourself.',
-    });
+    const reservation = await reserveExtractionSlot(uid, runtime);
+    if (!reservation.allowed) {
+      res.status(429).json({
+        code: 'DAILY_LIMIT_REACHED',
+        error:
+          "You've used today's extractions. You can still fill the details in yourself.",
+      });
+      return;
+    }
+
+    try {
+      const details = await extractJobDetails(jobDescription);
+      res.status(200).json(details);
+    } catch (err) {
+      // Do not log job description or user details.
+      if (
+        err instanceof ExtractionError &&
+        err.reason === 'UNREADABLE_POSTING'
+      ) {
+        res.status(422).json({
+          code: 'UNREADABLE_POSTING',
+          error:
+            "Couldn't read that one. You can fill the details in yourself.",
+        });
+        return;
+      }
+
+      await reservation.release();
+      res.status(503).json({
+        code: 'SERVICE_UNAVAILABLE',
+        error: FRIENDLY_ERROR_MESSAGE,
+      });
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('extract error:', message);
+    if (!res.headersSent) {
+      res.status(500).json({ error: FRIENDLY_ERROR_MESSAGE });
+    }
   }
 }
