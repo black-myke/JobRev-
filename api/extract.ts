@@ -63,7 +63,6 @@ interface FirebaseAppletConfig {
 
 interface AdminRuntime {
   app: FirebaseAdminApp;
-  projectId: string;
   firestoreDatabaseId: string;
   hasServiceAccount: boolean;
 }
@@ -195,19 +194,30 @@ async function getAdminRuntime(): Promise<AdminRuntime> {
   }
 
   const appletConfig = loadFirebaseAppletConfig();
-  if (!appletConfig?.projectId) {
-    throw new Error('Missing projectId in firebase-applet-config.json.');
-  }
-
-  const projectId = appletConfig.projectId;
-  const firestoreDatabaseId =
-    appletConfig.firestoreDatabaseId || '(default)';
-
   let serviceAccount = parseServiceAccountFromEnv();
-  if (serviceAccount && serviceAccount.projectId !== projectId) {
-    console.error('service account project mismatch');
+
+  const configuredProjectId =
+    appletConfig?.projectId || process.env.FIREBASE_PROJECT_ID?.trim() || '';
+
+  if (
+    configuredProjectId &&
+    serviceAccount?.projectId &&
+    serviceAccount.projectId !== configuredProjectId
+  ) {
+    console.error(
+      'FIREBASE_SERVICE_ACCOUNT_JSON project_id does not match Firebase app projectId; using in-memory daily limit.'
+    );
     serviceAccount = null;
   }
+
+  const projectId = configuredProjectId || serviceAccount?.projectId || '';
+
+  if (!projectId) {
+    throw new Error('Missing Firebase project configuration.');
+  }
+
+  const firestoreDatabaseId =
+    appletConfig?.firestoreDatabaseId || '(default)';
 
   const { cert, getApp, getApps, initializeApp } = await import(
     'firebase-admin/app'
@@ -243,7 +253,6 @@ async function getAdminRuntime(): Promise<AdminRuntime> {
 
   cachedAdminRuntime = {
     app,
-    projectId,
     firestoreDatabaseId,
     hasServiceAccount,
   };
@@ -1002,28 +1011,6 @@ async function parseRequestBody(
   return null;
 }
 
-function decodeUnverifiedTokenClaims(idToken: string): {
-  aud: string | null;
-  iss: string | null;
-  exp: number | null;
-} {
-  try {
-    const parts = idToken.split('.');
-    if (parts.length < 2 || !parts[1]) {
-      return { aud: null, iss: null, exp: null };
-    }
-    const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
-    const payload = JSON.parse(payloadJson) as Record<string, unknown>;
-    return {
-      aud: typeof payload.aud === 'string' ? payload.aud : null,
-      iss: typeof payload.iss === 'string' ? payload.iss : null,
-      exp: typeof payload.exp === 'number' ? payload.exp : null,
-    };
-  } catch {
-    return { aud: null, iss: null, exp: null };
-  }
-}
-
 export default async function handler(
   req: ApiRequest,
   res: ApiResponse
@@ -1061,24 +1048,12 @@ export default async function handler(
       const decoded = await getAuth(runtime.app).verifyIdToken(idToken);
       uid = decoded.uid;
     } catch (err) {
-      const errorCode =
+      const code =
         err && typeof err === 'object' && 'code' in err
           ? String((err as { code?: unknown }).code)
           : 'unknown';
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      const claims = decodeUnverifiedTokenClaims(idToken);
-      console.error(
-        JSON.stringify({
-          errorCode,
-          errorMessage,
-          projectId: runtime.projectId,
-          aud: claims.aud,
-          iss: claims.iss,
-          exp: claims.exp,
-          serverTime: Date.now() / 1000,
-          usedServiceAccount: runtime.hasServiceAccount,
-        })
-      );
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('extract auth error:', code, message);
       res.status(401).json({ error: 'Invalid or expired sign-in token.' });
       return;
     }
