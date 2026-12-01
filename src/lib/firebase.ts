@@ -14,6 +14,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
   type UserCredential,
 } from 'firebase/auth';
@@ -734,6 +735,15 @@ export async function reauthenticateWithGooglePopup(
   user: User
 ): Promise<void> {
   await reauthenticateWithPopup(user, googleProvider);
+}
+
+export async function updateUserDisplayName(
+  user: User,
+  rawDisplayName: string
+): Promise<string> {
+  const cleaned = rawDisplayName.trim().slice(0, 40);
+  await updateProfile(user, { displayName: cleaned });
+  return cleaned;
 }
 
 export const MAX_SAVED_LINKS = 200;

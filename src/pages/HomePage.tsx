@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useFirebase } from '../contexts/FirebaseContext';
 import {
   diffCalendarDays,
@@ -12,6 +12,13 @@ import {
   type ApplicationRecord,
   type ApplicationStatus,
 } from '../lib/firebase';
+import {
+  MAX_DISPLAY_NAME_LENGTH,
+  formatGreetingFirstName,
+  getTimeGreetingBase,
+  isNamePromptDismissedForUser,
+  markNamePromptDismissedForUser,
+} from '../lib/greeting';
 
 interface HomePageProps {
   onOpenAdd: () => void;
@@ -34,13 +41,6 @@ interface HomeReminder {
 
 const DISMISSED_REMINDERS_STORAGE_KEY = 'jobrev_dismissed_reminders_v1';
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-
-function getLocalGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour < 12) return 'Good morning.';
-  if (hour < 18) return 'Good afternoon.';
-  return 'Good evening.';
-}
 
 function getStatusColorClass(status: ApplicationStatus): string {
   if (
@@ -134,7 +134,8 @@ export function HomePage({
   confirmationMessage,
   onDismissConfirmation,
 }: HomePageProps) {
-  const { user, recordActivity } = useFirebase();
+  const { user, displayName, userRecord, updateDisplayName, recordActivity } =
+    useFirebase();
 
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -145,8 +146,21 @@ export function HomePage({
   const [showAllReminders, setShowAllReminders] = useState(false);
   const [autoMovedNotice, setAutoMovedNotice] = useState<string | null>(null);
 
+  const [nameInput, setNameInput] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [namePromptDismissed, setNamePromptDismissed] = useState<boolean>(() =>
+    user ? isNamePromptDismissedForUser(user.uid) : false
+  );
+
   const autoProcessedIdsRef = useRef<Set<string>>(new Set());
   const autoMovedTotalRef = useRef(0);
+
+  useEffect(() => {
+    setNamePromptDismissed(user ? isNamePromptDismissedForUser(user.uid) : false);
+    setNameInput('');
+    setNameError(null);
+  }, [user]);
 
   useEffect(() => {
     autoProcessedIdsRef.current = new Set();
@@ -236,7 +250,6 @@ export function HomePage({
     };
   }, [user, loading, applications, recordActivity]);
 
-  const greeting = getLocalGreeting();
   const todayStr = getLocalTodayDateString();
 
   const stats = useMemo(() => {
@@ -376,6 +389,51 @@ export function HomePage({
     ? reminders
     : reminders.slice(0, 4);
 
+  const handleSaveFirstName = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || savingName) return;
+    setNameError(null);
+
+    const cleaned = nameInput.trim().slice(0, MAX_DISPLAY_NAME_LENGTH);
+    if (!cleaned) {
+      setNameError('Enter your first name, or tap Not now.');
+      return;
+    }
+
+    setSavingName(true);
+    try {
+      await updateDisplayName(cleaned);
+      markNamePromptDismissedForUser(user.uid);
+      setNamePromptDismissed(true);
+      setNameInput('');
+      recordActivity();
+    } catch {
+      setNameError("We couldn't save your name just now. Please try again.");
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleDismissNamePrompt = () => {
+    if (!user || savingName) return;
+    markNamePromptDismissedForUser(user.uid);
+    setNamePromptDismissed(true);
+    setNameError(null);
+  };
+
+  const greetingBase = getTimeGreetingBase();
+  const greetingFirstName = formatGreetingFirstName(displayName);
+  const isEmailUser =
+    userRecord?.signInMethod === 'email' ||
+    (userRecord === null &&
+      user !== null &&
+      !user.providerData.some((p) => p.providerId === 'google.com'));
+  const showNamePrompt =
+    Boolean(user) &&
+    isEmailUser &&
+    !greetingFirstName &&
+    !namePromptDismissed;
+
   return (
     <div>
       {/* Quiet top notices */}
@@ -417,12 +475,67 @@ export function HomePage({
 
       {/* 1. Time-aware greeting */}
       <header className="mb-7">
-        <h1 className="font-serif text-[2rem] sm:text-[2.375rem] font-medium leading-[1.14] tracking-[-0.02em] text-ink [text-wrap:balance]">
-          {greeting}
+        <h1 className="font-serif text-[1.75rem] sm:text-[2.375rem] font-medium leading-[1.16] tracking-[-0.02em] text-ink break-words">
+          {greetingFirstName ? (
+            <>
+              <span className="whitespace-nowrap">{greetingBase},</span>{' '}
+              <span className="break-words">{greetingFirstName}</span>
+            </>
+          ) : (
+            greetingBase
+          )}
         </h1>
         <p className="mt-1.5 font-serif text-lg sm:text-xl font-normal text-muted leading-snug">
           Here is where things stand.
         </p>
+
+        {showNamePrompt && (
+          <form
+            onSubmit={handleSaveFirstName}
+            noValidate
+            className="mt-4 pt-3.5 border-t border-rule"
+          >
+            <label
+              htmlFor="home-first-name"
+              className="block text-sm text-muted mb-2"
+            >
+              What should we call you? (first name, optional)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="home-first-name"
+                type="text"
+                autoComplete="given-name"
+                maxLength={MAX_DISPLAY_NAME_LENGTH}
+                disabled={savingName}
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="First name"
+                className="flex-1 min-w-[160px] sm:max-w-[240px] min-h-[44px] px-3 py-2 bg-paper-light border border-rule focus:border-ink focus:outline-none rounded-[3px] text-base text-ink placeholder:text-muted/70 transition-colors"
+              />
+              <button
+                type="submit"
+                disabled={savingName}
+                className="inline-flex items-center justify-center min-h-[44px] px-4 py-2 bg-terracotta hover:bg-terracotta/90 text-paper-light text-sm font-medium rounded-[3px] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
+              >
+                {savingName ? 'Saving…' : 'Save'}
+              </button>
+              <button
+                type="button"
+                disabled={savingName}
+                onClick={handleDismissNamePrompt}
+                className="inline-flex items-center min-h-[44px] px-2 text-sm text-muted hover:text-ink underline underline-offset-2 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta rounded-[3px]"
+              >
+                Not now
+              </button>
+            </div>
+            {nameError && (
+              <p role="alert" className="mt-2 text-sm text-terracotta">
+                {nameError}
+              </p>
+            )}
+          </form>
+        )}
       </header>
 
       {loading ? (

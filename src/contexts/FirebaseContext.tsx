@@ -19,6 +19,7 @@ import {
   signInWithGoogle as firebaseSignInWithGoogle,
   signOutUser,
   touchUserLastActive,
+  updateUserDisplayName,
   type UserRecord,
 } from '../lib/firebase';
 
@@ -34,6 +35,7 @@ export type AuthStatus =
 interface FirebaseContextValue {
   status: AuthStatus;
   user: User | null;
+  displayName: string;
   userRecord: UserRecord | null;
   inactivityNotice: boolean;
   clearInactivityNotice: () => void;
@@ -51,6 +53,7 @@ interface FirebaseContextValue {
   completeGoogleConsent: () => Promise<void>;
   cancelPendingConsent: () => Promise<void>;
   sendResetEmail: (email: string) => Promise<void>;
+  updateDisplayName: (nextName: string) => Promise<string>;
   logOut: () => Promise<void>;
   recordActivity: () => void;
 }
@@ -62,6 +65,7 @@ const FirebaseContext = createContext<FirebaseContextValue | undefined>(
 export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [user, setUser] = useState<User | null>(null);
+  const [displayName, setDisplayName] = useState<string>('');
   const [userRecord, setUserRecord] = useState<UserRecord | null>(null);
   const [inactivityNotice, setInactivityNotice] = useState(false);
 
@@ -110,6 +114,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       if (lastActiveMs !== null && Date.now() - lastActiveMs > FOURTEEN_DAYS_MS) {
         await signOutUser();
         setUser(null);
+        setDisplayName('');
         setUserRecord(null);
         setInactivityNotice(true);
         setStatus('signed-out');
@@ -117,6 +122,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       }
 
       setUser(firebaseUser);
+      setDisplayName(firebaseUser.displayName ?? '');
       setUserRecord(record);
       setInactivityNotice(false);
       setStatus('signed-in');
@@ -133,6 +139,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         pendingConsentUserRef.current = null;
         lastActiveMsRef.current = 0;
         setUser(null);
+        setDisplayName('');
         setUserRecord(null);
         setStatus('signed-out');
         return;
@@ -158,6 +165,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         pendingConsentUserRef.current = null;
         await deleteUnconsentedUser(nextUser);
         setUser(null);
+        setDisplayName('');
         setUserRecord(null);
         setStatus('signed-out');
       } catch (err) {
@@ -197,6 +205,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     if (lastMs > 0 && now - lastMs > FOURTEEN_DAYS_MS) {
       void signOutUser().then(() => {
         setUser(null);
+        setDisplayName('');
         setUserRecord(null);
         setInactivityNotice(true);
         setStatus('signed-out');
@@ -296,12 +305,14 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           );
           lastActiveMsRef.current = Date.now();
           setUser(credential.user);
+          setDisplayName(credential.user.displayName ?? '');
           setUserRecord(record);
           setStatus('signed-in');
         } catch (recordError) {
           // If saving the consent record failed, remove the half-created auth user
           await deleteUnconsentedUser(credential.user);
           setUser(null);
+          setDisplayName('');
           setUserRecord(null);
           setStatus('signed-out');
           throw recordError;
@@ -329,6 +340,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     pendingConsentUserRef.current = null;
     lastActiveMsRef.current = Date.now();
     setUser(pendingUser);
+    setDisplayName(pendingUser.displayName ?? '');
     setUserRecord(record);
     setInactivityNotice(false);
     setStatus('signed-in');
@@ -341,6 +353,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       await deleteUnconsentedUser(pendingUser);
     }
     setUser(null);
+    setDisplayName('');
     setUserRecord(null);
     setStatus('signed-out');
   }, []);
@@ -349,11 +362,25 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     await sendPasswordReset(email);
   }, []);
 
+  const updateDisplayName = useCallback(
+    async (nextName: string): Promise<string> => {
+      const targetUser = auth.currentUser || user;
+      if (!targetUser) {
+        throw new Error('Not signed in.');
+      }
+      const saved = await updateUserDisplayName(targetUser, nextName);
+      setDisplayName(saved);
+      return saved;
+    },
+    [user]
+  );
+
   const logOut = useCallback(async () => {
     pendingConsentUserRef.current = null;
     setInactivityNotice(false);
     await signOutUser();
     setUser(null);
+    setDisplayName('');
     setUserRecord(null);
     lastActiveMsRef.current = 0;
     setStatus('signed-out');
@@ -364,6 +391,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       value={{
         status,
         user,
+        displayName,
         userRecord,
         inactivityNotice,
         clearInactivityNotice,
@@ -373,6 +401,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         completeGoogleConsent,
         cancelPendingConsent,
         sendResetEmail,
+        updateDisplayName,
         logOut,
         recordActivity,
       }}

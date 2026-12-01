@@ -123,6 +123,16 @@ const DATA_COLLECTED_ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ],
   ['Your notes', 'Contact person names, notes you write', 'You'],
   [
+    'Saved links',
+    'The title, link, and optional note you save in Toolkit',
+    'You',
+  ],
+  [
+    'Feedback',
+    'Your star rating, your optional message, and the date. We do not attach your email, name, or account to it.',
+    'You',
+  ],
+  [
     'Settings stored on your device',
     'A sign-in marker, and which reminders you dismissed',
     'Your browser',
@@ -233,8 +243,8 @@ function TermsOfServiceContent() {
       <LegalSection title="6. Your content">
         <p>
           &apos;Your content&apos; means what you save in JobRev: job
-          descriptions you paste, notes, company names, dates, and the other
-          details you enter.
+          descriptions you paste, notes, saved links, company names, dates, and
+          the other details you enter.
         </p>
         <ul className="list-disc pl-5 space-y-2">
           <li>
@@ -252,6 +262,10 @@ function TermsOfServiceContent() {
             the posting, but do not add other people&apos;s private information.
           </li>
           <li>We do not sell your content or use it for advertising.</li>
+          <li>
+            If you send feedback, you allow us to use it to improve JobRev. Do
+            not put personal information in it.
+          </li>
         </ul>
       </LegalSection>
 
@@ -317,6 +331,14 @@ function TermsOfServiceContent() {
             to get a job. Never share your bank details or ID numbers because of
             a job posting.
           </li>
+          <li>
+            Links you save open other websites. We do not control or check those
+            websites and are not responsible for what is on them.
+          </li>
+          <li>
+            The scam tips in Toolkit are general advice. They do not catch every
+            scam, and you must still check any employer yourself.
+          </li>
         </ul>
       </LegalSection>
 
@@ -338,7 +360,7 @@ function TermsOfServiceContent() {
         <ul className="list-disc pl-5 space-y-2">
           <li>
             In Settings, you can <strong className="font-semibold">export</strong>{' '}
-            all your applications as a spreadsheet file, and{' '}
+            all your applications and saved links as a spreadsheet file, and{' '}
             <strong className="font-semibold">delete your account</strong> at
             any time.
           </li>
@@ -489,6 +511,10 @@ function PrivacyPolicyContent() {
               we keep the consent record so we can prove what you agreed to and
               when.
             </li>
+            <li>
+              <strong className="font-semibold">To improve JobRev:</strong> we
+              read the feedback you choose to send in Toolkit.
+            </li>
           </ul>
           <p>
             Where we rely on your{' '}
@@ -568,14 +594,20 @@ function PrivacyPolicyContent() {
             </li>
             <li>
               When you delete your account, your login, your account record, and
-              every application, note, and job description are removed from our
-              active systems. Our database provider may keep backup copies for a
-              short time afterwards.
+              every application, note, job description, and saved link are
+              removed from our active systems. Our database provider may keep
+              backup copies for a short time afterwards.
             </li>
             <li>
               Information stored in your own browser (the sign-in marker and
               dismissed reminders) is cleared when you delete your account or
               clear your browser data.
+            </li>
+            <li>
+              Feedback you send is not linked to your account, so we cannot find
+              it again and it is not deleted when you delete your account. It
+              holds no personal details unless you write them in your message,
+              so please do not.
             </li>
             <li>
               We may keep limited information if the law requires it, for
@@ -616,7 +648,8 @@ function PrivacyPolicyContent() {
             </li>
             <li>
               <strong className="font-semibold">Take it with you:</strong>{' '}
-              Export my data gives you a spreadsheet file.
+              Export my data gives you a spreadsheet file with your applications
+              and your saved links.
             </li>
             <li>
               <strong className="font-semibold">Withdraw your consent</strong>,

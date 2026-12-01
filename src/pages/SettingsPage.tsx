@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { FirebaseError } from 'firebase/app';
 import type { LegalDocument } from '../components/ConsentCheckbox';
 import { PageHeader } from '../components/PageHeader';
@@ -14,6 +14,11 @@ import {
   reauthenticateWithGooglePopup,
   reauthenticateWithPassword,
 } from '../lib/firebase';
+import {
+  MAX_DISPLAY_NAME_LENGTH,
+  clearNamePromptDismissedForUser,
+  markNamePromptDismissedForUser,
+} from '../lib/greeting';
 
 interface SettingsPageProps {
   onOpenLegal: (doc: LegalDocument) => void;
@@ -57,7 +62,19 @@ function clearDeviceRemindersForUser(uid: string): void {
 }
 
 export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
-  const { user, userRecord, logOut, recordActivity } = useFirebase();
+  const {
+    user,
+    displayName,
+    userRecord,
+    updateDisplayName,
+    logOut,
+    recordActivity,
+  } = useFirebase();
+
+  const [firstNameInput, setFirstNameInput] = useState(displayName);
+  const [savingName, setSavingName] = useState(false);
+  const [nameNotice, setNameNotice] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
 
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -73,6 +90,10 @@ export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setFirstNameInput(displayName);
+  }, [displayName]);
+
   const signInMethod: 'google' | 'email' =
     userRecord?.signInMethod ??
     (user?.providerData.some((p) => p.providerId === 'google.com')
@@ -84,6 +105,25 @@ export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
     signInMethod === 'google'
       ? 'Signed in with Google'
       : 'Signed in with email';
+
+  const handleSaveName = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || savingName) return;
+    setSavingName(true);
+    setNameNotice(null);
+    setNameError(null);
+    try {
+      const saved = await updateDisplayName(firstNameInput);
+      setFirstNameInput(saved);
+      markNamePromptDismissedForUser(user.uid);
+      recordActivity();
+      setNameNotice(saved ? 'Saved.' : 'Name removed.');
+    } catch {
+      setNameError("We couldn't update your name just now. Please try again.");
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   const handleLogOut = async () => {
     if (loggingOut) return;
@@ -231,6 +271,7 @@ export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
       const uid = user.uid;
       await deleteUserAccountDataAndAuth(user);
       clearDeviceRemindersForUser(uid);
+      clearNamePromptDismissedForUser(uid);
       // Auth deletion automatically signs out and transitions to the Sign-in screen.
     } catch {
       // Never sign the user out if any step failed; allow safe retry.
@@ -255,13 +296,67 @@ export function SettingsPage({ onOpenLegal }: SettingsPageProps) {
           >
             ACCOUNT
           </h2>
-          <div className="border-t border-b border-rule py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-6">
-            <span className="text-[15px] text-ink break-all">
-              {accountEmail}
-            </span>
-            <span className="text-sm text-muted whitespace-nowrap shrink-0">
-              {signInLabel}
-            </span>
+          <div className="border-t border-b border-rule divide-y divide-rule">
+            <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-6">
+              <span className="text-[15px] text-ink break-all">
+                {accountEmail}
+              </span>
+              <span className="text-sm text-muted whitespace-nowrap shrink-0">
+                {signInLabel}
+              </span>
+            </div>
+
+            <form
+              onSubmit={handleSaveName}
+              noValidate
+              className="py-4 space-y-2.5"
+            >
+              <label
+                htmlFor="settings-first-name"
+                className="block text-sm font-medium text-ink"
+              >
+                First name
+              </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  id="settings-first-name"
+                  type="text"
+                  autoComplete="given-name"
+                  maxLength={MAX_DISPLAY_NAME_LENGTH}
+                  disabled={savingName}
+                  value={firstNameInput}
+                  onChange={(e) => {
+                    setFirstNameInput(e.target.value);
+                    setNameNotice(null);
+                    setNameError(null);
+                  }}
+                  placeholder="Optional"
+                  className="flex-1 min-w-[180px] sm:max-w-[280px] min-h-[44px] px-3 py-2 bg-paper-light border border-rule focus:border-ink focus:outline-none rounded-[3px] text-base text-ink placeholder:text-muted/70 transition-colors"
+                />
+                <button
+                  type="submit"
+                  disabled={savingName}
+                  className="inline-flex items-center justify-center min-h-[44px] px-4 py-2 bg-paper-light hover:bg-rule/35 border border-ink text-ink text-sm font-medium rounded-[3px] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
+                >
+                  {savingName ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+              {signInMethod === 'google' && (
+                <p className="text-xs text-muted">
+                  Changes only your JobRev greeting, not your Google account.
+                </p>
+              )}
+              {nameNotice && (
+                <p role="status" className="text-sm text-muted">
+                  {nameNotice}
+                </p>
+              )}
+              {nameError && (
+                <p role="alert" className="text-sm text-terracotta">
+                  {nameError}
+                </p>
+              )}
+            </form>
           </div>
           <p className="mt-2 text-xs italic text-muted">
             You stay signed in until 14 days without activity.
