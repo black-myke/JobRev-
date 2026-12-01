@@ -118,16 +118,23 @@ export function NewApplicationPage({
     const controller = new AbortController();
     const fetchTimeoutId = window.setTimeout(() => controller.abort(), 30000);
     try {
-      const idToken = await user.getIdToken();
-      const response = await fetch('/api/extract', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ jobDescription }),
-        signal: controller.signal,
-      });
+      const sendExtractRequest = async (forceRefresh: boolean) => {
+        const idToken = await user.getIdToken(forceRefresh);
+        return fetch('/api/extract', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ jobDescription }),
+          signal: controller.signal,
+        });
+      };
+
+      let response = await sendExtractRequest(false);
+      if (response.status === 401) {
+        response = await sendExtractRequest(true);
+      }
 
       let payload: ExtractResponse = {};
       try {

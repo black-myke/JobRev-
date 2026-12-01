@@ -11,7 +11,9 @@ console.log('extract function loaded');
 const DAILY_EXTRACTION_LIMIT = 30;
 const MAX_JOB_DESCRIPTION_LENGTH = 20000;
 const MAX_RAW_BODY_BYTES = 100 * 1024;
-const GEMINI_TIMEOUT_MS = 25000;
+const GEMINI_TIMEOUT_MS = 20000;
+const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 const VALID_JOB_TYPES = new Set(['Remote', 'Hybrid', 'On-site']);
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RATE_LIMIT_COLLECTION = 'extractionRateLimits';
@@ -192,13 +194,23 @@ async function getAdminRuntime(): Promise<AdminRuntime> {
   }
 
   const appletConfig = loadFirebaseAppletConfig();
-  const serviceAccount = parseServiceAccountFromEnv();
+  let serviceAccount = parseServiceAccountFromEnv();
 
-  const projectId =
-    serviceAccount?.projectId ||
-    appletConfig?.projectId ||
-    process.env.FIREBASE_PROJECT_ID?.trim() ||
-    '';
+  const configuredProjectId =
+    appletConfig?.projectId || process.env.FIREBASE_PROJECT_ID?.trim() || '';
+
+  if (
+    configuredProjectId &&
+    serviceAccount?.projectId &&
+    serviceAccount.projectId !== configuredProjectId
+  ) {
+    console.error(
+      'FIREBASE_SERVICE_ACCOUNT_JSON project_id does not match Firebase app projectId; using in-memory daily limit.'
+    );
+    serviceAccount = null;
+  }
+
+  const projectId = configuredProjectId || serviceAccount?.projectId || '';
 
   if (!projectId) {
     throw new Error('Missing Firebase project configuration.');
@@ -225,9 +237,11 @@ async function getAdminRuntime(): Promise<AdminRuntime> {
         projectId,
       });
       hasServiceAccount = true;
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       console.error(
-        'Firebase service account initialization failed; using in-memory daily limit.'
+        'Firebase service account initialization failed; using in-memory daily limit:',
+        msg
       );
       app = initializeApp({ projectId });
       hasServiceAccount = false;
@@ -465,35 +479,110 @@ function cleanString(value: unknown, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }
 
-function sanitizeExtractedDetails(raw: unknown): ExtractedJobDetails {
-  const obj =
-    raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : {};
+function normalizeJobType(value: unknown): ExtractedJobDetails['jobType'] {
+  const raw = cleanString(value, 30);
+  if (!raw) return '';
+  if (VALID_JOB_TYPES.has(raw)) {
+    return raw as 'Remote' | 'Hybrid' | 'On-site';
+  }
+  const lower = raw.toLowerCase();
+  if (lower.includes('remote')) return 'Remote';
+  if (lower.includes('hybrid')) return 'Hybrid';
+  if (
+    lower.includes('on-site') ||
+    lower.includes('onsite') ||
+    lower.includes('on site') ||
+    lower.includes('in-office') ||
+    lower.includes('in office') ||
+    lower.includes('in-person') ||
+    lower.includes('in person')
+  ) {
+    return 'On-site';
+  }
+  return '';
+}
 
-  const rawSkills = Array.isArray(obj.keySkills) ? obj.keySkills : [];
-  const keySkills = rawSkills
+function pickFirstString(
+  obj: Record<string, unknown>,
+  keys: readonly string[],
+  maxLength: number
+): string {
+  for (const key of keys) {
+    const cleaned = cleanString(obj[key], maxLength);
+    if (cleaned) return cleaned;
+  }
+  return '';
+}
+
+function unwrapDetailsObject(raw: unknown): Record<string, unknown> {
+  let current: unknown = raw;
+  if (Array.isArray(current) && current.length > 0) {
+    current = current[0];
+  }
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    return {};
+  }
+  const obj = current as Record<string, unknown>;
+  for (const wrapperKey of ['data', 'result', 'job', 'details', 'jobDetails']) {
+    const nested = obj[wrapperKey];
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const hasTopKeys =
+        'companyName' in obj ||
+        'jobTitle' in obj ||
+        'company_name' in obj ||
+        'job_title' in obj;
+      if (!hasTopKeys) {
+        return nested as Record<string, unknown>;
+      }
+    }
+  }
+  return obj;
+}
+
+function sanitizeExtractedDetails(raw: unknown): ExtractedJobDetails {
+  const obj = unwrapDetailsObject(raw);
+
+  const rawSkillsSource = obj.keySkills ?? obj.key_skills ?? obj.skills;
+  const rawSkillsList = Array.isArray(rawSkillsSource)
+    ? rawSkillsSource
+    : typeof rawSkillsSource === 'string'
+      ? rawSkillsSource.split(',')
+      : [];
+  const keySkills = rawSkillsList
     .filter((item): item is string => typeof item === 'string')
     .map((item) => item.trim().slice(0, 100))
     .filter((item) => item.length > 0)
     .slice(0, 12);
 
-  const rawJobType = cleanString(obj.jobType, 20);
-  const jobType: ExtractedJobDetails['jobType'] = VALID_JOB_TYPES.has(
-    rawJobType
-  )
-    ? (rawJobType as 'Remote' | 'Hybrid' | 'On-site')
-    : '';
+  const jobType = normalizeJobType(
+    obj.jobType ?? obj.job_type ?? obj.workType ?? obj.work_type
+  );
 
-  const rawDeadline = cleanString(obj.deadline, 10);
+  const rawDeadline = pickFirstString(
+    obj,
+    ['deadline', 'applicationDeadline', 'application_deadline', 'closingDate'],
+    10
+  );
   const deadline = isValidCalendarDate(rawDeadline) ? rawDeadline : '';
 
   return {
-    companyName: cleanString(obj.companyName, 300),
-    jobTitle: cleanString(obj.jobTitle, 300),
-    location: cleanString(obj.location, 300),
-    salary: cleanString(obj.salary, 300),
-    yearsOfExperience: cleanString(obj.yearsOfExperience, 300),
+    companyName: pickFirstString(
+      obj,
+      ['companyName', 'company_name', 'company', 'employer'],
+      300
+    ),
+    jobTitle: pickFirstString(
+      obj,
+      ['jobTitle', 'job_title', 'title', 'role', 'position'],
+      300
+    ),
+    location: pickFirstString(obj, ['location', 'job_location'], 300),
+    salary: pickFirstString(obj, ['salary', 'compensation', 'pay'], 300),
+    yearsOfExperience: pickFirstString(
+      obj,
+      ['yearsOfExperience', 'years_of_experience', 'experience'],
+      300
+    ),
     keySkills,
     jobType,
     deadline,
@@ -513,11 +602,66 @@ function hasAnyUsefulDetail(details: ExtractedJobDetails): boolean {
   );
 }
 
+function getGeminiApiKey(): string {
+  const raw = process.env.GEMINI_API_KEY;
+  if (typeof raw !== 'string') return '';
+  let trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function getErrorStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const candidate = (err as { status?: unknown; code?: unknown }).status ??
+    (err as { code?: unknown }).code;
+  return typeof candidate === 'number' ? candidate : undefined;
+}
+
+function parseGeminiJsonText(rawText: string): unknown {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new Error('Empty text');
+  }
+
+  // 1. Direct JSON parse.
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Continue to fence / substring fallbacks.
+  }
+
+  // 2. Markdown code fence anywhere in the response.
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  if (fenceMatch && fenceMatch[1]) {
+    try {
+      return JSON.parse(fenceMatch[1].trim());
+    } catch {
+      // Continue to brace extraction fallback.
+    }
+  }
+
+  // 3. Outermost JSON object substring.
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+
+  throw new Error('No JSON object found');
+}
+
 async function extractJobDetails(
   jobDescription: string
 ): Promise<ExtractedJobDetails> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
+    console.error('extract gemini error: GEMINI_API_KEY is missing or empty.');
     throw new ExtractionError(
       'SERVICE_UNAVAILABLE',
       'Missing Gemini configuration.'
@@ -549,99 +693,214 @@ async function extractJobDetails(
     `- deadline: YYYY-MM-DD format, or "" if not stated or vague (such as "soon", "ASAP", "rolling", "open until filled"). Today is ${today}. If a specific month and day deadline is given without a year, choose the next occurrence of that date after ${today}.`,
   ].join('\n');
 
-  let response;
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const requestPromise = ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `<job_posting>\n${jobDescription}\n</job_posting>`,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            companyName: {
-              type: Type.STRING,
-              description: 'Hiring company name, or empty string if not stated.',
-            },
-            jobTitle: {
-              type: Type.STRING,
-              description: 'Job role or title, or empty string if not stated.',
-            },
-            location: {
-              type: Type.STRING,
-              description: 'Job location, or empty string if not stated.',
-            },
-            salary: {
-              type: Type.STRING,
-              description:
-                'Salary verbatim as written including currency, or empty string if not stated.',
-            },
-            yearsOfExperience: {
-              type: Type.STRING,
-              description:
-                'Required years of experience as stated, or empty string if not stated.',
-            },
-            keySkills: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Up to 12 short skill names mentioned in the posting.',
-            },
-            jobType: {
-              type: Type.STRING,
-              description:
-                'Strictly Remote, Hybrid, On-site, or empty string if not stated.',
-            },
-            deadline: {
-              type: Type.STRING,
-              description:
-                'Application deadline as YYYY-MM-DD, or empty string if not stated or vague.',
-            },
-          },
-          required: [
-            'companyName',
-            'jobTitle',
-            'location',
-            'salary',
-            'yearsOfExperience',
-            'keySkills',
-            'jobType',
-            'deadline',
-          ],
-        },
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      companyName: {
+        type: Type.STRING,
+        description: 'Hiring company name, or empty string if not stated.',
       },
-    });
+      jobTitle: {
+        type: Type.STRING,
+        description: 'Job role or title, or empty string if not stated.',
+      },
+      location: {
+        type: Type.STRING,
+        description: 'Job location, or empty string if not stated.',
+      },
+      salary: {
+        type: Type.STRING,
+        description:
+          'Salary verbatim as written including currency, or empty string if not stated.',
+      },
+      yearsOfExperience: {
+        type: Type.STRING,
+        description:
+          'Required years of experience as stated, or empty string if not stated.',
+      },
+      keySkills: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+        description: 'Up to 12 short skill names mentioned in the posting.',
+      },
+      jobType: {
+        type: Type.STRING,
+        description:
+          'Strictly Remote, Hybrid, On-site, or empty string if not stated.',
+      },
+      deadline: {
+        type: Type.STRING,
+        description:
+          'Application deadline as YYYY-MM-DD, or empty string if not stated or vague.',
+      },
+    },
+    required: [
+      'companyName',
+      'jobTitle',
+      'location',
+      'salary',
+      'yearsOfExperience',
+      'keySkills',
+      'jobType',
+      'deadline',
+    ],
+  };
 
-    const timeoutPromise = new Promise<never>((_resolve, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(
-          new ExtractionError(
-            'SERVICE_UNAVAILABLE',
-            'Extraction request timed out.'
-          )
-        );
-      }, GEMINI_TIMEOUT_MS);
-    });
+  const callModel = async (
+    model: string,
+    useThinkingConfig: boolean,
+    timeoutMs: number
+  ) => {
+    const controller = new AbortController();
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const requestPromise = ai.models.generateContent({
+        model,
+        contents: `<job_posting>\n${jobDescription}\n</job_posting>`,
+        config: {
+          systemInstruction,
+          ...(useThinkingConfig
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+          responseMimeType: 'application/json',
+          responseSchema,
+          abortSignal: controller.signal,
+        },
+      });
 
-    response = await Promise.race([requestPromise, timeoutPromise]);
-  } catch (err) {
-    if (err instanceof ExtractionError) {
-      throw err;
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeoutId = setTimeout(() => {
+          controller.abort();
+          reject(
+            new ExtractionError(
+              'SERVICE_UNAVAILABLE',
+              'Extraction request timed out.'
+            )
+          );
+        }, timeoutMs);
+      });
+
+      return await Promise.race([requestPromise, timeoutPromise]);
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
     }
+  };
+
+  const deadlineAt = Date.now() + GEMINI_TIMEOUT_MS;
+  const attempts: Array<{
+    model: string;
+    useThinkingConfig: boolean;
+    delayBeforeMs: number;
+    maxDurationMs: number;
+  }> = [
+    {
+      model: PRIMARY_GEMINI_MODEL,
+      useThinkingConfig: true,
+      delayBeforeMs: 0,
+      maxDurationMs: 8000,
+    },
+    {
+      model: FALLBACK_GEMINI_MODEL,
+      useThinkingConfig: false,
+      delayBeforeMs: 1000,
+      maxDurationMs: 7000,
+    },
+    {
+      model: PRIMARY_GEMINI_MODEL,
+      useThinkingConfig: true,
+      delayBeforeMs: 2000,
+      maxDurationMs: 8000,
+    },
+  ];
+
+  let response: Awaited<ReturnType<typeof callModel>> | undefined;
+  let lastStatus: number | string = 'unknown';
+  let lastMessage = 'Gemini request failed.';
+  let primaryModelRejected = false;
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const attempt = attempts[i];
+    const remainingBeforeDelay = deadlineAt - Date.now();
+    if (remainingBeforeDelay <= 1000) {
+      if (i === 0) {
+        lastStatus = 'timeout';
+        lastMessage = 'Extraction request timed out.';
+      }
+      break;
+    }
+
+    if (attempt.delayBeforeMs > 0) {
+      if (remainingBeforeDelay <= attempt.delayBeforeMs + 1000) {
+        break;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, attempt.delayBeforeMs)
+      );
+    }
+
+    const remainingAfterDelay = deadlineAt - Date.now();
+    if (remainingAfterDelay <= 500) {
+      break;
+    }
+    const attemptTimeoutMs = Math.min(attempt.maxDurationMs, remainingAfterDelay);
+
+    const useFallbackInstead = i === 2 && primaryModelRejected;
+    const model = useFallbackInstead ? FALLBACK_GEMINI_MODEL : attempt.model;
+    const useThinkingConfig = useFallbackInstead
+      ? false
+      : attempt.useThinkingConfig;
+
+    try {
+      response = await callModel(model, useThinkingConfig, attemptTimeoutMs);
+      break;
+    } catch (err) {
+      const status = getErrorStatus(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      lastStatus =
+        status !== undefined
+          ? status
+          : err instanceof ExtractionError
+            ? 'timeout'
+            : 'unknown';
+      lastMessage = rawMessage;
+
+      if (i === 0 && (status === 404 || status === 400)) {
+        primaryModelRejected = true;
+      }
+
+      // Stop retrying on auth/permission errors or when the 20s total budget runs out.
+      if (
+        status === 401 ||
+        status === 403 ||
+        deadlineAt - Date.now() <= 1000
+      ) {
+        break;
+      }
+    }
+  }
+
+  if (!response) {
+    const safeMessage = lastMessage
+      .replaceAll(apiKey, '[redacted]')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240);
+    console.error(`extract gemini failed (${lastStatus}): ${safeMessage}`);
     throw new ExtractionError(
       'SERVICE_UNAVAILABLE',
       'Gemini extraction service is currently unavailable.'
     );
-  } finally {
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId);
-    }
   }
 
-  const text = (response.text ?? '').trim();
-  if (!text) {
+  const rawText = (response.text ?? '').trim();
+  if (!rawText) {
+    const finishReason = response.candidates?.[0]?.finishReason ?? 'unknown';
+    console.error(
+      'extract parse error: empty response text from Gemini; finishReason:',
+      finishReason
+    );
     throw new ExtractionError(
       'UNREADABLE_POSTING',
       'Empty extraction response.'
@@ -650,8 +909,10 @@ async function extractJobDetails(
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
-  } catch {
+    parsed = parseGeminiJsonText(rawText);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('extract parse error: invalid JSON response from Gemini:', message);
     throw new ExtractionError(
       'UNREADABLE_POSTING',
       'Unreadable extraction response.'
@@ -660,6 +921,7 @@ async function extractJobDetails(
 
   const details = sanitizeExtractedDetails(parsed);
   if (!hasAnyUsefulDetail(details)) {
+    console.error('extract parse error: parsed JSON had no non-empty job fields.');
     throw new ExtractionError(
       'UNREADABLE_POSTING',
       'No useful details found in posting.'
@@ -682,7 +944,24 @@ function getHeaderString(
   return undefined;
 }
 
-function parseRequestBody(req: ApiRequest): { jobDescription?: unknown } | null {
+function parseJsonObjectString(raw: string): { jobDescription?: unknown } | null {
+  if (Buffer.byteLength(raw, 'utf8') > MAX_RAW_BODY_BYTES) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as { jobDescription?: unknown };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function parseRequestBody(
+  req: ApiRequest
+): Promise<{ jobDescription?: unknown } | null> {
   let rawBody: unknown;
   try {
     rawBody = req.body;
@@ -690,18 +969,50 @@ function parseRequestBody(req: ApiRequest): { jobDescription?: unknown } | null 
     return null;
   }
 
+  if (Buffer.isBuffer(rawBody)) {
+    if (rawBody.byteLength > MAX_RAW_BODY_BYTES) return null;
+    return parseJsonObjectString(rawBody.toString('utf8'));
+  }
+
+  if (rawBody instanceof Uint8Array) {
+    if (rawBody.byteLength > MAX_RAW_BODY_BYTES) return null;
+    return parseJsonObjectString(Buffer.from(rawBody).toString('utf8'));
+  }
+
   if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)) {
     return rawBody as { jobDescription?: unknown };
   }
 
   if (typeof rawBody === 'string') {
-    if (Buffer.byteLength(rawBody, 'utf8') > MAX_RAW_BODY_BYTES) {
-      return null;
-    }
+    return parseJsonObjectString(rawBody);
+  }
+
+  // Fallback for Node IncomingMessage streams where req.body was not pre-parsed.
+  if (
+    rawBody === undefined &&
+    req &&
+    typeof (req as AsyncIterable<unknown>)[Symbol.asyncIterator] === 'function'
+  ) {
     try {
-      const parsed: unknown = JSON.parse(rawBody);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as { jobDescription?: unknown };
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      for await (const chunk of req as AsyncIterable<unknown>) {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : typeof chunk === 'string'
+            ? Buffer.from(chunk, 'utf8')
+            : chunk instanceof Uint8Array
+              ? Buffer.from(chunk)
+              : null;
+        if (!buf) continue;
+        totalBytes += buf.byteLength;
+        if (totalBytes > MAX_RAW_BODY_BYTES) {
+          return null;
+        }
+        chunks.push(buf);
+      }
+      if (chunks.length > 0) {
+        return parseJsonObjectString(Buffer.concat(chunks).toString('utf8'));
       }
     } catch {
       return null;
@@ -747,13 +1058,20 @@ export default async function handler(
       const { getAuth } = await import('firebase-admin/auth');
       const decoded = await getAuth(runtime.app).verifyIdToken(idToken);
       uid = decoded.uid;
-    } catch {
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : 'unknown';
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('extract auth error:', code, message);
       res.status(401).json({ error: 'Invalid or expired sign-in token.' });
       return;
     }
 
-    const body = parseRequestBody(req);
+    const body = await parseRequestBody(req);
     if (!body || typeof body.jobDescription !== 'string') {
+      console.error('extract body error: missing or invalid JSON body.');
       res.status(400).json({ error: 'Please paste a job description first.' });
       return;
     }
