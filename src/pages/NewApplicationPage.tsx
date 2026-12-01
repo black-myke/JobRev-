@@ -337,9 +337,6 @@ export function NewApplicationPage({
               placeholder="Paste the full job posting here…"
               className="w-full p-3.5 bg-paper-light border border-rule focus:border-ink focus:outline-none rounded-[3px] text-base leading-relaxed text-ink placeholder:text-muted/70 resize-y transition-colors"
             />
-            <p className="mt-1.5 text-xs italic text-muted">
-              This text is sent to an AI service to read the details.
-            </p>
           </div>
 
           <div>
@@ -465,7 +462,7 @@ export function NewApplicationPage({
             id="ai-found-heading"
             className="font-serif text-xl font-medium text-ink pb-3 border-b border-rule"
           >
-            What the AI found
+            What was extracted
           </h2>
 
           <div className="divide-y divide-rule border-b border-rule">
